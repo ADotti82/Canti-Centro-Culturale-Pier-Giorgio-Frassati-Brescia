@@ -6,11 +6,13 @@ import {
   Download,
   Monitor,
   Moon,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sun,
 } from 'lucide-react';
 import {useState} from 'react';
+import {forcePWAUpdate} from '../lib/pwaUpdate';
 import {BASE_REPERTOIRE, buildExportRepertoireJson} from '../lib/songData';
 import {DEFAULT_SETTINGS} from '../lib/storage';
 import type {
@@ -29,6 +31,7 @@ interface Props {
   meta: RepertoireMeta;
   onUpdateSettings: (patch: Partial<DisplaySettings>) => void;
   onResetSettings: () => void;
+  onRefreshRepertoire: () => Promise<void>;
   onOpenAdmin: () => void;
 }
 
@@ -71,10 +74,29 @@ export function SettingsView({
   meta,
   onUpdateSettings,
   onResetSettings,
+  onRefreshRepertoire,
   onOpenAdmin,
 }: Props) {
   const [showAnomalies, setShowAnomalies] = useState(false);
   const [showDocs, setShowDocs] = useState(false);
+  const [updatingApp, setUpdatingApp] = useState(false);
+  const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+
+  const handleForceUpdate = async () => {
+    if (!navigator.onLine) {
+      setUpdateNotice('Sei offline: riconnettiti a Internet per scaricare eventuali aggiornamenti.');
+      return;
+    }
+    setUpdatingApp(true);
+    setUpdateNotice('Sincronizzazione canti e svuotamento cache in corso…');
+    try {
+      await onRefreshRepertoire();
+      await forcePWAUpdate();
+    } catch {
+      setUpdatingApp(false);
+      setUpdateNotice('Impossibile completare l’aggiornamento in questo momento. Riprova tra poco.');
+    }
+  };
 
   const handleDownloadFullRepertoire = () => {
     const exported = buildExportRepertoireJson(BASE_REPERTOIRE, songs);
@@ -82,7 +104,7 @@ export function SettingsView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `canti_della_comunita_v${meta.version}.json`;
+    a.download = `il_popolo_canta_v${meta.version}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -110,6 +132,37 @@ export function SettingsView({
 
       {/* Prominent Mobile App Installation Section */}
       <PWAInstallButton variant="settings" />
+
+      {/* Force App & Repertoire Update */}
+      <section className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 sm:p-6 space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="font-semibold text-sm text-stone-900 dark:text-stone-100">
+              Aggiornamento app e repertorio
+            </h2>
+            <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 leading-relaxed">
+              Forza il controllo di una nuova versione, svuota la cache e ricarica i canti aggiornati senza perdere i tuoi preferiti e le tue scalette.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={updatingApp}
+            onClick={() => void handleForceUpdate()}
+            className="min-h-[46px] px-4 rounded-xl border border-teal-800/30 dark:border-teal-400/30 bg-teal-800/10 dark:bg-teal-400/15 hover:bg-teal-800/15 dark:hover:bg-teal-400/20 text-teal-900 dark:text-teal-200 text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 ${updatingApp ? 'animate-spin' : ''}`} />
+            {updatingApp ? 'Aggiornamento…' : 'Forza aggiornamento'}
+          </button>
+        </div>
+        {updateNotice && (
+          <p
+            role="status"
+            className="text-xs text-stone-600 dark:text-stone-300 bg-stone-50 dark:bg-[#0d1517] rounded-xl px-3.5 py-2.5 border border-stone-200/80 dark:border-stone-800"
+          >
+            {updateNotice}
+          </p>
+        )}
+      </section>
 
       {/* Appearance & Typography */}
       <section className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 sm:p-6 space-y-5">
@@ -366,7 +419,7 @@ export function SettingsView({
         )}
       </section>
 
-      {/* Practical Guide: Deployment, Roles & Free Tier */}
+      {/* User Guide: How the App Works */}
       <section className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 sm:p-6 space-y-3">
         <button
           type="button"
@@ -375,7 +428,7 @@ export function SettingsView({
         >
           <span className="inline-flex items-center gap-2 font-semibold text-sm text-stone-900 dark:text-stone-100">
             <BookOpen className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-            Guida pratica: installazione, ruoli, pubblicazione e costi
+            Guida all’uso dell’app
           </span>
           <ChevronDown className={`w-4 h-4 text-stone-400 transition-transform ${showDocs ? 'rotate-180' : ''}`} />
         </button>
@@ -384,35 +437,58 @@ export function SettingsView({
           <div className="pt-3 border-t border-stone-100 dark:border-stone-800 space-y-4 text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
             <div>
               <h3 className="font-semibold text-stone-900 dark:text-stone-100 mb-1">
-                1. Come installare l’app su smartphone
+                1. Cercare e sfogliare i canti
               </h3>
               <p>
-                <strong>Android (Chrome):</strong> tocca “Installa app” o il menu in alto a destra → “Installa app”.{' '}
-                <strong>iPhone / iPad (Safari):</strong> tocca Condividi → “Aggiungi alla schermata Home”. Tutti i 253 canti vengono salvati nella cache locale per funzionare senza rete.
+                Dalla schermata <strong>Home</strong> o dalla sezione <strong>Repertorio</strong> puoi cercare qualsiasi canto scrivendo una parola del titolo, il nome dell’autore o una frase del testo, senza doverti preoccupare di accenti o maiuscole. Puoi anche filtrare i canti per lingua, mostrare solo quelli con gli accordi e scegliere l’ordinamento alfabetico o per autore.
               </p>
             </div>
             <div>
               <h3 className="font-semibold text-stone-900 dark:text-stone-100 mb-1">
-                2. Primo amministratore e autorizzazione collaboratori
+                2. Leggere il canto e cambiare tonalità
               </h3>
               <p>
-                L’account amministratore iniziale è già abilitato lato server nelle regole di sicurezza Firestore. Per autorizzare un collaboratore: il membro accede una prima volta con Google nell’Area Collaboratori; l’amministratore apre la scheda “Collaboratori” e gli assegna il ruolo <em>Collaboratore</em> o <em>Amministratore</em>. I permessi sono verificati dal server Firestore, mai dal browser.
+                Aprendo un canto puoi attivare o nascondere gli accordi con un tocco e ingrandire o ridurre il testo (<strong>A− / A+</strong>). Se suoni uno strumento, usa i tasti <strong>−</strong> e <strong>+</strong> per trasportare gli accordi di semitono in semitono (in notazione italiana DO RE MI FA SOL LA SI), scegliere tra diesis (<strong>#</strong>) e bemolli (<strong>♭</strong>) o tornare subito alla tonalità originale.
               </p>
             </div>
             <div>
               <h3 className="font-semibold text-stone-900 dark:text-stone-100 mb-1">
-                3. Come pubblicare su GitHub Pages
+                3. Preferiti e lettura su misura
               </h3>
               <p>
-                L’app è compilabile come sito statico con <code>npm run build</code> (cartella <code>dist/</code>). Per ospitarla su GitHub Pages, imposta <code>base: './'</code> in <code>vite.config.ts</code> e aggiungi il dominio GitHub Pages nei domini autorizzati di Firebase Authentication.
+                Tocca l’icona del <strong>cuore</strong> in un canto per aggiungerlo ai tuoi <strong>Preferiti</strong> personali, sempre a portata di mano sul dispositivo. Qui in <strong>Impostazioni</strong> puoi decidere cosa mostrare (accordi, autore, tonalità, traduzione nei canti stranieri, numero di pagina opzionale), regolare la spaziatura delle righe e scegliere tra tema chiaro, scuro o automatico.
               </p>
             </div>
             <div>
               <h3 className="font-semibold text-stone-900 dark:text-stone-100 mb-1">
-                4. Servizio backend e piano gratuito
+                4. Scalette e condivisione con il coro
               </h3>
               <p>
-                L’app utilizza <strong>Firebase Authentication e Cloud Firestore (piano gratuito Spark)</strong>: include fino a 50.000 letture/giorno, 20.000 scritture/giorno e 1 GiB di archivio a costo zero. Poiché i 253 canti base sono inclusi nell’app e solo le modifiche ufficiali e le scalette condivise usano Firestore, il consumo resta ampiamente entro la fascia gratuita per una comunità.
+                Nella sezione <strong>Scalette</strong> puoi preparare l’elenco dei canti per una Messa, un incontro o una veglia: aggiungi i canti dal repertorio, riordinali con le frecce e scrivi brevi note per ogni momento (es. Ingresso, Offertorio, Comunione). Puoi condividere la scaletta generando un <strong>link pubblico</strong> che chiunque può aprire senza registrarsi, oppure salvarla e scambiarla come file JSON.
+              </p>
+            </div>
+            <div>
+              <h3 className="font-semibold text-stone-900 dark:text-stone-100 mb-1">
+                5. Modalità Celebrazione
+              </h3>
+              <p>
+                Sia da un singolo canto sia da una scaletta puoi avviare la <strong>Modalità Celebrazione</strong>: apre una schermata scura a tutto schermo, priva di distrazioni, con testo molto grande e accordi ben visibili a distanza, permettendoti di passare rapidamente al canto precedente o successivo.
+              </p>
+            </div>
+            <div>
+              <h3 className="font-semibold text-stone-900 dark:text-stone-100 mb-1">
+                6. Accordatore integrato
+              </h3>
+              <p>
+                Dalla voce <strong>Accorda</strong> nella barra inferiore puoi accordare la chitarra (Standard, Drop D, Mezzo tono sotto, DADGAD, Open G) o qualsiasi altro strumento in modalità <strong>Cromatico libero</strong> usando il microfono del telefono. Puoi anche ascoltare i <strong>toni di riferimento</strong> a orecchio o usarli come diapason per dare la nota iniziale al coro, passando liberamente tra notazione <strong>DO RE MI</strong> e <strong>C D E</strong>.
+              </p>
+            </div>
+            <div>
+              <h3 className="font-semibold text-stone-900 dark:text-stone-100 mb-1">
+                7. Uso offline e aggiornamenti
+              </h3>
+              <p>
+                Una volta installata sul telefono tramite il tasto in alto, <strong>Il popolo canta</strong> funziona anche senza connessione a Internet, così puoi usarla tranquillamente in chiesa o durante i ritiri. Quando vuoi assicurarti di avere le ultime correzioni ai canti o le novità dell’app, tocca <strong>Forza aggiornamento</strong> in questa schermata: i tuoi preferiti e le tue scalette resteranno al sicuro.
               </p>
             </div>
           </div>

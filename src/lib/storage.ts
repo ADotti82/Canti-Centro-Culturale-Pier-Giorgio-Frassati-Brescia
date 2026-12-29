@@ -1,4 +1,4 @@
-import type {DisplaySettings, Setlist, SongOverride} from './types';
+import type {DisplaySettings, Setlist, SongOverride, TunerSettings} from './types';
 
 const KEYS = {
   SETTINGS: 'cdc_display_settings_v2',
@@ -8,6 +8,7 @@ const KEYS = {
   TRANSPOSITIONS: 'cdc_transpositions_v1',
   CLOUD_OVERRIDES: 'cdc_cloud_overrides_v1',
   CLOUD_META: 'cdc_cloud_meta_v1',
+  TUNER: 'cdc_tuner_settings_v1',
 } as const;
 
 export const DEFAULT_SETTINGS: DisplaySettings = {
@@ -91,4 +92,19 @@ export function loadCachedOverrides(): Record<string, SongOverride> {
 
 export function saveCachedOverrides(overrides: Record<string, SongOverride>): void {
   safeWrite(KEYS.CLOUD_OVERRIDES, overrides);
+}
+
+export const DEFAULT_TUNER_SETTINGS: TunerSettings = {
+  notation: 'it',
+  mode: 'guitar',
+  referenceA4: 440,
+  guitarTuningId: 'standard',
+};
+
+export function loadTunerSettings(): TunerSettings {
+  return {...DEFAULT_TUNER_SETTINGS, ...safeRead<Partial<TunerSettings>>(KEYS.TUNER, {})};
+}
+
+export function saveTunerSettings(settings: TunerSettings): void {
+  safeWrite(KEYS.TUNER, settings);
 }

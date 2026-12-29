@@ -157,4 +157,14 @@ export interface RepertoireMeta {
   updatedBy?: string;
 }
 
-export type AppTab = 'home' | 'repertoire' | 'setlists' | 'favorites' | 'settings' | 'admin';
+export type TunerNotation = 'it' | 'intl';
+export type TunerMode = 'guitar' | 'chromatic';
+
+export interface TunerSettings {
+  notation: TunerNotation;
+  mode: TunerMode;
+  referenceA4: number;
+  guitarTuningId: string;
+}
+
+export type AppTab = 'home' | 'repertoire' | 'setlists' | 'favorites' | 'tuner' | 'settings' | 'admin';

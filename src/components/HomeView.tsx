@@ -1,4 +1,5 @@
 import {
+  AudioWaveform,
   BookOpen,
   ChevronRight,
   Clock,
@@ -73,14 +74,17 @@ export function HomeView({
           <div className="flex items-center gap-4">
             <img
               src="/icon.svg"
-              alt="Logo Canti della Comunità"
+              alt="Logo Il popolo canta"
               className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl shadow-xs shrink-0"
             />
             <div>
               <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-stone-900 dark:text-stone-50">
-                Canti della Comunità
+                Il popolo canta
               </h1>
-              <p className="text-sm text-stone-600 dark:text-stone-400 mt-0.5 tabular-nums">
+              <p className="text-sm font-medium text-teal-800 dark:text-teal-300 mt-0.5">
+                Centro Culturale Pier Giorgio Frassati di Brescia | Canti
+              </p>
+              <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 tabular-nums">
                 {songs.length} canti nel repertorio · {meta.versionLabel}
               </p>
             </div>
@@ -151,7 +155,7 @@ export function HomeView({
 
       {/* Quick Navigation Grid */}
       <section aria-label="Accesso rapido">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
           <button
             type="button"
             onClick={() => onNavigate('repertoire')}
@@ -200,8 +204,22 @@ export function HomeView({
 
           <button
             type="button"
-            onClick={() => onNavigate('settings')}
+            onClick={() => onNavigate('tuner')}
             className="group text-left rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-4 sm:p-5 hover:border-teal-700/40 dark:hover:border-teal-500/40 transition-all cursor-pointer"
+          >
+            <div className="w-10 h-10 rounded-xl bg-teal-800/10 dark:bg-teal-400/10 text-teal-800 dark:text-teal-300 flex items-center justify-center mb-3">
+              <AudioWaveform className="w-5 h-5" />
+            </div>
+            <p className="font-semibold text-stone-900 dark:text-stone-100">Accordatore</p>
+            <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+              Chitarra e cromatico
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('settings')}
+            className="group text-left rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-4 sm:p-5 hover:border-teal-700/40 dark:hover:border-teal-500/40 transition-all cursor-pointer col-span-2 sm:col-span-1"
           >
             <div className="w-10 h-10 rounded-xl bg-stone-200/70 dark:bg-stone-800 text-stone-700 dark:text-stone-300 flex items-center justify-center mb-3">
               <Settings className="w-5 h-5" />

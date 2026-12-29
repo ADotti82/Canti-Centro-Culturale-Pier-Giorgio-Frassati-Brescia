@@ -1,5 +1,6 @@
 import {onAuthStateChanged, type User} from 'firebase/auth';
 import {
+  AudioWaveform,
   BookOpen,
   Heart,
   Home,
@@ -18,6 +19,7 @@ import {RepertoireView} from './components/RepertoireView';
 import {SetlistsView} from './components/SetlistsView';
 import {SettingsView} from './components/SettingsView';
 import {SongReaderView} from './components/SongReaderView';
+import {TunerView} from './components/TunerView';
 import {auth} from './firebase';
 import {
   ensureUserProfile,
@@ -282,12 +284,22 @@ export default function App() {
     });
   }, []);
 
-  const navItems: {id: AppTab; label: string; icon: typeof Home}[] = [
-    {id: 'home', label: 'Home', icon: Home},
-    {id: 'repertoire', label: 'Repertorio', icon: BookOpen},
-    {id: 'setlists', label: 'Scalette', icon: ListMusic},
-    {id: 'favorites', label: 'Preferiti', icon: Heart},
-    {id: 'settings', label: 'Impostazioni', icon: Settings},
+  const handleRefreshRepertoire = useCallback(async () => {
+    const [cloudOverrides, cloudMeta] = await Promise.all([
+      fetchSongOverrides(),
+      fetchRepertoireMeta(),
+    ]);
+    setOverrides(cloudOverrides);
+    setMeta(cloudMeta);
+  }, []);
+
+  const navItems: {id: AppTab; label: string; mobileLabel: string; icon: typeof Home}[] = [
+    {id: 'home', label: 'Home', mobileLabel: 'Home', icon: Home},
+    {id: 'repertoire', label: 'Repertorio', mobileLabel: 'Canti', icon: BookOpen},
+    {id: 'setlists', label: 'Scalette', mobileLabel: 'Scalette', icon: ListMusic},
+    {id: 'favorites', label: 'Preferiti', mobileLabel: 'Preferiti', icon: Heart},
+    {id: 'tuner', label: 'Accordatore', mobileLabel: 'Accorda', icon: AudioWaveform},
+    {id: 'settings', label: 'Impostazioni', mobileLabel: 'Opzioni', icon: Settings},
   ];
 
   const canPropose =
@@ -301,9 +313,11 @@ export default function App() {
           <img src="/icon.svg" alt="" className="w-9 h-9 rounded-xl shrink-0" />
           <div className="min-w-0">
             <p className="font-display font-semibold text-base text-stone-900 dark:text-stone-50 truncate">
-              Canti della Comunità
+              Il popolo canta
             </p>
-            <p className="text-[11px] text-stone-500 tabular-nums">{songs.length} canti</p>
+            <p className="text-[11px] text-stone-500 dark:text-stone-400 leading-snug line-clamp-2">
+              Centro Culturale Pier Giorgio Frassati di Brescia | Canti
+            </p>
           </div>
         </div>
 
@@ -447,6 +461,8 @@ export default function App() {
               onSelectSong={(id) => openSong(id)}
               onToggleFavorite={toggleFavorite}
             />
+          ) : activeTab === 'tuner' ? (
+            <TunerView />
           ) : activeTab === 'settings' ? (
             <SettingsView
               settings={settings}
@@ -454,6 +470,7 @@ export default function App() {
               meta={meta}
               onUpdateSettings={updateSettings}
               onResetSettings={resetSettings}
+              onRefreshRepertoire={handleRefreshRepertoire}
               onOpenAdmin={() => handleNavigate('admin')}
             />
           ) : (
@@ -477,8 +494,8 @@ export default function App() {
         aria-label="Navigazione inferiore"
         className="lg:hidden no-print fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#101a1d]/95 backdrop-blur-md border-t border-stone-200/80 dark:border-stone-800 pb-safe"
       >
-        <div className="grid grid-cols-5 h-16 max-w-xl mx-auto">
-          {navItems.map(({id, label, icon: Icon}) => {
+        <div className="grid grid-cols-6 h-16 max-w-xl mx-auto">
+          {navItems.map(({id, mobileLabel, icon: Icon}) => {
             const active = !selectedSong && activeTab === id;
             return (
               <button
@@ -491,8 +508,8 @@ export default function App() {
                     : 'text-stone-500 dark:text-stone-400'
                 }`}
               >
-                <Icon className="w-[21px] h-[21px]" strokeWidth={active ? 2.25 : 1.75} />
-                <span>{label}</span>
+                <Icon className="w-[20px] h-[20px]" strokeWidth={active ? 2.25 : 1.75} />
+                <span>{mobileLabel}</span>
               </button>
             );
           })}

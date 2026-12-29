@@ -21,10 +21,10 @@ export default defineConfig(() => {
           'data/canti_puliti.json',
         ],
         manifest: {
-          name: 'Canti della Comunità',
-          short_name: 'Canti Comunità',
+          name: 'Il popolo canta',
+          short_name: 'Il popolo canta',
           description:
-            'Canzoniere digitale comunitario per la consultazione, la trasposizione degli accordi, le scalette e la celebrazione.',
+            'Centro Culturale Pier Giorgio Frassati di Brescia | Canti — Canzoniere digitale comunitario.',
           lang: 'it',
           theme_color: '#14534c',
           background_color: '#fafaf9',

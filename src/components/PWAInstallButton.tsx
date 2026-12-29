@@ -59,7 +59,7 @@ export function PWAInstallButton({variant = 'compact'}: Props) {
                 Installa l’app su smartphone
               </h2>
               <p className="text-xs text-stone-600 dark:text-stone-400 mt-1 leading-relaxed">
-                Aggiungi <strong>Canti della Comunità</strong> alla schermata Home del telefono per aprirla a schermo intero e consultare tutti i 253 canti anche senza connessione.
+                Aggiungi <strong>Il popolo canta</strong> alla schermata Home del telefono per aprirla a schermo intero e consultare tutti i 253 canti anche senza connessione.
               </p>
             </div>
           </div>
@@ -94,7 +94,7 @@ export function PWAInstallButton({variant = 'compact'}: Props) {
             </div>
             <div>
               <h3 className="font-semibold text-stone-900 dark:text-stone-100 text-sm">
-                Installa Canti della Comunità
+                Installa Il popolo canta
               </h3>
               <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5 leading-relaxed">
                 Usalo come app nativa su telefono, tablet o computer, anche senza connessione a Internet.
