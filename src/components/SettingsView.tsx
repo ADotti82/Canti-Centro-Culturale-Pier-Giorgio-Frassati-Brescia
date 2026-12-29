@@ -1,8 +1,10 @@
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   Monitor,
   Moon,
@@ -12,6 +14,7 @@ import {
   Sun,
 } from 'lucide-react';
 import {useState} from 'react';
+import {getCollaboratorAreaUrl} from '../lib/cloudService';
 import {forcePWAUpdate} from '../lib/pwaUpdate';
 import {BASE_REPERTOIRE, buildExportRepertoireJson} from '../lib/songData';
 import {DEFAULT_SETTINGS} from '../lib/storage';
@@ -81,6 +84,30 @@ export function SettingsView({
   const [showDocs, setShowDocs] = useState(false);
   const [updatingApp, setUpdatingApp] = useState(false);
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+  const [copiedCollabLink, setCopiedCollabLink] = useState(false);
+
+  const handleCopyCollaboratorLink = async () => {
+    const url = getCollaboratorAreaUrl();
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedCollabLink(true);
+      setTimeout(() => setCopiedCollabLink(false), 2600);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = url;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        setCopiedCollabLink(true);
+        setTimeout(() => setCopiedCollabLink(false), 2600);
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+  };
 
   const handleForceUpdate = async () => {
     if (!navigator.onLine) {
@@ -334,26 +361,46 @@ export function SettingsView({
       </section>
 
       {/* Collaborators & Admin */}
-      <button
-        type="button"
-        onClick={onOpenAdmin}
-        className="w-full rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 flex items-center justify-between gap-4 hover:border-teal-700/40 transition-colors cursor-pointer text-left"
-      >
-        <div className="flex items-center gap-3.5">
-          <div className="w-10 h-10 rounded-xl bg-teal-800/10 dark:bg-teal-400/10 text-teal-800 dark:text-teal-300 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5" />
+      <section className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 space-y-3">
+        <button
+          type="button"
+          onClick={onOpenAdmin}
+          className="w-full flex items-center justify-between gap-4 hover:opacity-90 transition-opacity cursor-pointer text-left"
+        >
+          <div className="flex items-center gap-3.5">
+            <div className="w-10 h-10 rounded-xl bg-teal-800/10 dark:bg-teal-400/10 text-teal-800 dark:text-teal-300 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="font-semibold text-sm text-stone-900 dark:text-stone-100">
+                Area Collaboratori e Amministratori
+              </p>
+              <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                Accedi con Google per proporre correzioni, approvare modifiche e gestire il repertorio.
+              </p>
+            </div>
           </div>
-          <div>
-            <p className="font-semibold text-sm text-stone-900 dark:text-stone-100">
-              Area Collaboratori e Amministratori
-            </p>
-            <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-              Accedi con Google per proporre correzioni, approvare modifiche e gestire il repertorio.
-            </p>
-          </div>
+          <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
+        </button>
+
+        <div className="pt-3 border-t border-stone-100 dark:border-stone-800 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-stone-500 dark:text-stone-400">
+            Link diretto da inviare ai collaboratori (<code className="font-mono">?area=collaboratori</code>)
+          </p>
+          <button
+            type="button"
+            onClick={() => void handleCopyCollaboratorLink()}
+            className="min-h-[38px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] hover:bg-stone-100 dark:hover:bg-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            {copiedCollabLink ? (
+              <Check className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            {copiedCollabLink ? 'Link copiato' : 'Copia link collaboratori'}
+          </button>
         </div>
-        <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
-      </button>
+      </section>
 
       {/* Repertoire Data Quality & Export */}
       <section className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 sm:p-6 space-y-4">

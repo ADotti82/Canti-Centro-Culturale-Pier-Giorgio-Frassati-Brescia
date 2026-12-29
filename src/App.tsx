@@ -56,7 +56,16 @@ import type {
 } from './lib/types';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const area = (params.get('area') || '').toLowerCase();
+      if (area === 'collaboratori' || area === 'admin' || params.get('collaboratori') === '1') {
+        return 'admin';
+      }
+    }
+    return 'home';
+  });
   const [selectedSongId, setSelectedSongId] = useState<string | null>(null);
   const [repertoireSearchSeed, setRepertoireSearchSeed] = useState('');
 
@@ -273,6 +282,14 @@ export default function App() {
       setRepertoireSearchSeed(initialSearch);
     }
     setActiveTab(tab);
+    if (tab !== 'admin' && typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('area') || url.searchParams.has('collaboratori')) {
+        url.searchParams.delete('area');
+        url.searchParams.delete('collaboratori');
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
     window.scrollTo({top: 0, behavior: 'instant'});
   }, []);
 

@@ -2,15 +2,20 @@ import type {User} from 'firebase/auth';
 import {
   Check,
   CheckCircle2,
+  Copy,
   Download,
   Edit3,
+  ExternalLink,
   FilePlus2,
   History,
+  Link2,
+  Loader2,
   LogIn,
   LogOut,
   RotateCcw,
   Search,
   Send,
+  Share2,
   Shield,
   Trash2,
   Upload,
@@ -24,6 +29,9 @@ import {
   fetchAllUsers,
   fetchProposals,
   fetchRevisions,
+  formatGoogleAuthError,
+  getCollaboratorAreaUrl,
+  isRunningInIframe,
   publishRepertoireVersion,
   reviewProposal,
   saveOfficialSong,
@@ -86,8 +94,14 @@ export function AdminDashboard({
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [revisions, setRevisions] = useState<RevisionDoc[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const inIframe = useMemo(() => isRunningInIframe(), []);
+  const collaboratorUrl = useMemo(() => getCollaboratorAreaUrl(), []);
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   // Proposal composer state
   const [showProposalForm, setShowProposalForm] = useState(Boolean(initialProposalSong));
@@ -187,15 +201,53 @@ export function AdminDashboard({
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
 
   const handleSignIn = async () => {
+    if (signingIn) return;
     setErrorMsg(null);
+    setSigningIn(true);
     try {
       await signInWithGoogle();
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Accesso con Google annullato o non riuscito.',
-      );
+      setErrorMsg(formatGoogleAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleCopyCollaboratorLink = async () => {
+    try {
+      await navigator.clipboard.writeText(collaboratorUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2600);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = collaboratorUrl;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        setCopiedLink(true);
+        setTimeout(() => setCopiedLink(false), 2600);
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+  };
+
+  const handleShareCollaboratorLink = async () => {
+    if (!canNativeShare) {
+      await handleCopyCollaboratorLink();
+      return;
+    }
+    try {
+      await navigator.share({
+        title: 'Il popolo canta — Area Collaboratori',
+        text: 'Accedi all’Area Collaboratori del canzoniere Il popolo canta:',
+        url: collaboratorUrl,
+      });
+    } catch {
+      // User dismissed native share sheet
     }
   };
 
@@ -464,7 +516,7 @@ export function AdminDashboard({
 
   if (!firebaseUser || !profile) {
     return (
-      <div className="max-w-xl mx-auto py-6">
+      <div className="max-w-xl mx-auto py-6 space-y-4">
         <div className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-6 sm:p-8 space-y-5 text-center">
           <div className="w-12 h-12 rounded-2xl bg-teal-800/10 dark:bg-teal-400/10 text-teal-800 dark:text-teal-300 flex items-center justify-center mx-auto">
             <Shield className="w-6 h-6" />
@@ -477,19 +529,108 @@ export function AdminDashboard({
               La consultazione pubblica del canzoniere non richiede alcun accesso. Accedi con il tuo account Google solo se sei un collaboratore autorizzato o un amministratore della comunità.
             </p>
           </div>
-          {errorMsg && (
-            <p className="text-xs text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/30 rounded-xl p-3">
-              {errorMsg}
-            </p>
+
+          {inIframe && (
+            <div className="rounded-2xl border border-amber-200/90 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 p-4 text-left text-xs text-amber-950 dark:text-amber-200 leading-relaxed space-y-2">
+              <p className="font-semibold">
+                Stai visualizzando l’app dentro una finestra incorporata
+              </p>
+              <p>
+                Per evitare errori o blocchi del popup di Google, apri prima l’Area Collaboratori in una nuova scheda del browser e accedi da lì.
+              </p>
+            </div>
           )}
-          <button
-            type="button"
-            onClick={handleSignIn}
-            className="min-h-[48px] px-6 rounded-xl bg-teal-800 hover:bg-teal-900 dark:bg-teal-600 dark:hover:bg-teal-500 text-white font-medium text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            <LogIn className="w-4 h-4" />
-            Accedi con Google
-          </button>
+
+          {errorMsg && (
+            <div
+              role="alert"
+              className="text-xs text-left text-red-800 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200/80 dark:border-red-900/60 rounded-2xl p-3.5 leading-relaxed space-y-2"
+            >
+              <p>{errorMsg}</p>
+              <a
+                href={collaboratorUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 font-semibold text-red-900 dark:text-red-200 underline underline-offset-2"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Apri l’Area Collaboratori in una nuova scheda
+              </a>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 pt-1">
+            {inIframe && (
+              <a
+                href={collaboratorUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[48px] px-5 rounded-xl bg-teal-800 hover:bg-teal-900 dark:bg-teal-600 dark:hover:bg-teal-500 text-white font-medium text-sm inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <ExternalLink className="w-4 h-4" />
+                Apri in una nuova scheda
+              </a>
+            )}
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={handleSignIn}
+              className={`min-h-[48px] px-6 rounded-xl font-medium text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-65 ${
+                inIframe
+                  ? 'border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-800 dark:text-stone-100'
+                  : 'bg-teal-800 hover:bg-teal-900 dark:bg-teal-600 dark:hover:bg-teal-500 text-white'
+              }`}
+            >
+              {signingIn ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <LogIn className="w-4 h-4" />
+              )}
+              {signingIn ? 'Accesso in corso…' : 'Accedi con Google'}
+            </button>
+          </div>
+        </div>
+
+        {/* Clean shareable collaborator link */}
+        <div className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 space-y-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-teal-800/10 dark:bg-teal-400/10 text-teal-800 dark:text-teal-300 flex items-center justify-center shrink-0">
+              <Link2 className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <h2 className="font-semibold text-sm text-stone-900 dark:text-stone-100">
+                Link diretto per i collaboratori
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
+                Condividi sempre questo link pulito (mai l’indirizzo della finestra popup di Google): apre subito la schermata di accesso nell’app.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-stone-200/80 dark:border-stone-800 bg-stone-50 dark:bg-[#0d1517] px-3.5 py-2.5 text-xs font-mono text-stone-700 dark:text-stone-300 break-all select-all">
+            {collaboratorUrl}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyCollaboratorLink()}
+              className="min-h-[42px] px-4 rounded-xl bg-teal-800/10 dark:bg-teal-400/15 hover:bg-teal-800/15 dark:hover:bg-teal-400/20 text-teal-900 dark:text-teal-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedLink ? 'Link copiato' : 'Copia link'}
+            </button>
+            {canNativeShare && (
+              <button
+                type="button"
+                onClick={() => void handleShareCollaboratorLink()}
+                className="min-h-[42px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                Condividi
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -1007,6 +1148,47 @@ export function AdminDashboard({
       {/* SECTION 3: USERS & ROLES (ADMIN ONLY) */}
       {section === 'users' && isAdmin && (
         <div className="space-y-4">
+          <div className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-teal-800/10 dark:bg-teal-400/10 text-teal-800 dark:text-teal-300 flex items-center justify-center shrink-0">
+                  <Link2 className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-semibold text-sm text-stone-900 dark:text-stone-100">
+                    Invita un collaboratore con il link diretto
+                  </h2>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 leading-relaxed">
+                    Invia questo link pulito ai collaboratori (non condividere mai il link temporaneo del popup Google). Dopo il loro primo accesso con Google compariranno nell’elenco qui sotto pronti da abilitare.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCollaboratorLink()}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-teal-800 hover:bg-teal-900 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedLink ? 'Link copiato' : 'Copia link'}
+                </button>
+                {canNativeShare && (
+                  <button
+                    type="button"
+                    onClick={() => void handleShareCollaboratorLink()}
+                    className="min-h-[40px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    Condividi
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="rounded-xl border border-stone-200/80 dark:border-stone-800 bg-stone-50 dark:bg-[#0d1517] px-3.5 py-2 text-xs font-mono text-stone-700 dark:text-stone-300 break-all select-all">
+              {collaboratorUrl}
+            </div>
+          </div>
+
           <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] divide-y divide-stone-100 dark:divide-stone-800 overflow-hidden">
             {users.map((u) => (
               <div
