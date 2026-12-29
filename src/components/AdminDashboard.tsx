@@ -41,11 +41,13 @@ import {
   submitProposal,
   updateUserRole,
 } from '../lib/cloudService';
+import {normalizeSongCategories} from '../lib/categories';
 import {
   BASE_REPERTOIRE,
   buildExportRepertoireJson,
   formatLinesForEditor,
   parseChordProLikeEditor,
+  parseImportedSongsJson,
   searchSongs,
   slugifySongId,
 } from '../lib/songData';
@@ -60,6 +62,7 @@ import type {
   UserProfile,
   UserRole,
 } from '../lib/types';
+import {CategoryMultiSelect} from './CategoryMultiSelect';
 
 interface Props {
   firebaseUser: User | null;
@@ -110,7 +113,9 @@ export function AdminDashboard({
   const [propTitle, setPropTitle] = useState(initialProposalSong?.title || '');
   const [propAuthors, setPropAuthors] = useState(initialProposalSong?.authors.join(', ') || '');
   const [propPage, setPropPage] = useState(String(initialProposalSong?.page ?? ''));
-  const [propCategory, setPropCategory] = useState(initialProposalSong?.category || '');
+  const [propCategories, setPropCategories] = useState<string[]>(
+    initialProposalSong?.categories || [],
+  );
   const [propLanguage, setPropLanguage] = useState(initialProposalSong?.language || '');
   const [propBody, setPropBody] = useState(
     initialProposalSong ? formatLinesForEditor(initialProposalSong.lines) : '',
@@ -124,7 +129,7 @@ export function AdminDashboard({
   const [editTitle, setEditTitle] = useState('');
   const [editAuthors, setEditAuthors] = useState('');
   const [editPage, setEditPage] = useState('0');
-  const [editCategory, setEditCategory] = useState('');
+  const [editCategories, setEditCategories] = useState<string[]>([]);
   const [editLanguage, setEditLanguage] = useState('');
   const [editKey, setEditKey] = useState('');
   const [editNotes, setEditNotes] = useState('');
@@ -132,11 +137,23 @@ export function AdminDashboard({
   const [editBody, setEditBody] = useState('');
   const [confirmDeleteSongId, setConfirmDeleteSongId] = useState<string | null>(null);
 
+  // JSON import preview state (available to all collaborators & admins)
+  const [pendingJsonImport, setPendingJsonImport] = useState<{
+    fileName: string;
+    totalParsed: number;
+    items: {song: RawSong; existing: EnrichedSong | null; kind: 'new' | 'edit'}[];
+    unchangedCount: number;
+    truncatedCount: number;
+  } | null>(null);
+  const [jsonImportNote, setJsonImportNote] = useState('');
+  const [importingJson, setImportingJson] = useState(false);
+
   // Publish version state
   const [versionLabel, setVersionLabel] = useState(meta.versionLabel);
   const [allowDirectPublish, setAllowDirectPublish] = useState(meta.allowDirectCollaboratorPublish);
   const importInputRef = useRef<HTMLInputElement>(null);
 
+  const canDirectPublish = isAdmin || meta.allowDirectCollaboratorPublish;
   const songMap = useMemo(() => new Map(songs.map((s) => [s.id, s])), [songs]);
 
   const notify = (msg: string) => {
@@ -154,7 +171,7 @@ export function AdminDashboard({
       setPropTitle(initialProposalSong.title);
       setPropAuthors(initialProposalSong.authors.join(', '));
       setPropPage(String(initialProposalSong.page));
-      setPropCategory(initialProposalSong.category || '');
+      setPropCategories(initialProposalSong.categories || []);
       setPropLanguage(initialProposalSong.language || '');
       setPropBody(formatLinesForEditor(initialProposalSong.lines));
       setPropNote('');
@@ -270,7 +287,8 @@ export function AdminDashboard({
             .filter(Boolean),
           proposedPage: Number(propPage) || 0,
           proposedLines: parseChordProLikeEditor(propBody),
-          proposedCategory: propCategory.trim() || undefined,
+          proposedCategory: propCategories[0] || undefined,
+          proposedCategories: propCategories,
           proposedLanguage: propLanguage.trim() || undefined,
           note: propNote.trim(),
         },
@@ -313,7 +331,7 @@ export function AdminDashboard({
       setEditTitle(song.title);
       setEditAuthors(song.authors.join(', '));
       setEditPage(String(song.page));
-      setEditCategory(song.category || '');
+      setEditCategories(song.categories || []);
       setEditLanguage(song.language || '');
       setEditKey(song.key || '');
       setEditNotes(song.notes || '');
@@ -325,7 +343,7 @@ export function AdminDashboard({
       setEditTitle('');
       setEditAuthors('');
       setEditPage(String(Math.max(0, ...songs.map((s) => s.page)) + 1));
-      setEditCategory('');
+      setEditCategories([]);
       setEditLanguage('Italiano');
       setEditKey('');
       setEditNotes('');
@@ -355,7 +373,8 @@ export function AdminDashboard({
         .filter(Boolean),
       page: Math.max(0, Number(editPage) || 0),
       lines: parseChordProLikeEditor(editBody),
-      ...(editCategory.trim() ? {category: editCategory.trim()} : {}),
+      categories: editCategories,
+      ...(editCategories[0] ? {category: editCategories[0]} : {}),
       ...(editLanguage.trim() ? {language: editLanguage.trim()} : {}),
       ...(editKey.trim() ? {key: editKey.trim()} : {}),
       ...(editNotes.trim() ? {notes: editNotes.trim()} : {}),
@@ -456,50 +475,152 @@ export function AdminDashboard({
     notify('Backup JSON scaricato.');
   };
 
+  const handleDownloadJsonTemplate = () => {
+    const sample = {
+      songs: [
+        {
+          title: 'Titolo del nuovo canto',
+          authors: ['Autore'],
+          page: 0,
+          categories: ['Ingresso', 'Tempo Ordinario'],
+          language: 'Italiano',
+          lines: [
+            {chord: 'RE SOL LA', lyric: 'Prima riga di testo con gli accordi'},
+            {chord: 'SI- SOL LA RE', lyric: 'Seconda riga di testo'},
+          ],
+        },
+      ],
+    };
+    const blob = new Blob([JSON.stringify(sample, null, 2)], {type: 'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'modello_canti_il_popolo_canta.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    notify('Modello JSON di esempio scaricato.');
+  };
+
   const handleImportSongsJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !firebaseUser || !profile || !isAdmin) return;
+    if (!file || !firebaseUser || !profile || !isCollaborator) return;
+    setErrorMsg(null);
     try {
-      const parsed = JSON.parse(await file.text());
-      const list: RawSong[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed.songs) ? parsed.songs : [];
-      if (!list.length) throw new Error('Nessun canto trovato nel file JSON.');
-
-      // Apply only changed or new songs (up to 30 per batch to keep quotas gentle)
-      let count = 0;
-      for (const item of list.slice(0, 30)) {
-        if (!item?.title || !Array.isArray(item.lines)) continue;
-        const id = item.id && /^[a-zA-Z0-9_-]+$/.test(item.id)
-          ? item.id
-          : slugifySongId(item.title, item.page);
-        const existing = songMap.get(id) || null;
-        if (
-          existing &&
-          existing.title === item.title &&
-          existing.page === item.page &&
-          JSON.stringify(existing.lines) === JSON.stringify(item.lines)
-        ) {
-          continue;
-        }
-        const saved = await saveOfficialSong(
-          {...item, id, authors: Array.isArray(item.authors) ? item.authors : []},
-          existing,
-          {uid: firebaseUser.uid, name: profile.displayName || profile.email},
-          'import',
-          `Importazione JSON: ${item.title}`,
+      const parsedSongs = parseImportedSongsJson(await file.text());
+      if (!parsedSongs.length) {
+        throw new Error(
+          'Nessun canto valido trovato nel file JSON. Verifica che contenga almeno il campo "title" e le righe "lines".',
         );
-        onOverrideApplied(saved);
-        count++;
       }
-      notify(
-        count > 0
-          ? `Importati o aggiornati ${count} canti nel repertorio ufficiale.`
-          : 'Tutti i canti del file sono già allineati al repertorio attuale.',
-      );
-      await loadDashboardData();
+
+      const changed: {song: RawSong; existing: EnrichedSong | null; kind: 'new' | 'edit'}[] = [];
+      let unchangedCount = 0;
+
+      for (const item of parsedSongs) {
+        const existing = songMap.get(item.id) || null;
+        if (existing) {
+          const itemCats = normalizeSongCategories(item);
+          const sameCategories =
+            itemCats.length === 0 ||
+            JSON.stringify(itemCats) === JSON.stringify(existing.categories);
+          const sameAuthors =
+            JSON.stringify(item.authors) === JSON.stringify(existing.authors);
+          const sameLines = JSON.stringify(item.lines) === JSON.stringify(existing.lines);
+          if (
+            existing.title === item.title &&
+            existing.page === item.page &&
+            sameAuthors &&
+            sameLines &&
+            sameCategories
+          ) {
+            unchangedCount++;
+            continue;
+          }
+        }
+        changed.push({song: item, existing, kind: existing ? 'edit' : 'new'});
+      }
+
+      if (changed.length === 0) {
+        setPendingJsonImport(null);
+        notify('Tutti i canti del file sono già allineati al repertorio attuale.');
+        return;
+      }
+
+      const MAX_BATCH = 30;
+      setPendingJsonImport({
+        fileName: file.name,
+        totalParsed: parsedSongs.length,
+        items: changed.slice(0, MAX_BATCH),
+        unchangedCount,
+        truncatedCount: Math.max(0, changed.length - MAX_BATCH),
+      });
+      setJsonImportNote(`Importato da file JSON: ${file.name}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'File JSON non valido.');
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleConfirmJsonImport = async () => {
+    if (!pendingJsonImport || !firebaseUser || !profile || !isCollaborator || importingJson) {
+      return;
+    }
+    setImportingJson(true);
+    setErrorMsg(null);
+    try {
+      const actor = {uid: firebaseUser.uid, name: profile.displayName || profile.email};
+      let processed = 0;
+
+      if (canDirectPublish) {
+        for (const entry of pendingJsonImport.items) {
+          const saved = await saveOfficialSong(
+            entry.song,
+            entry.existing,
+            actor,
+            'import',
+            `Importazione JSON (${pendingJsonImport.fileName}): ${entry.song.title}`,
+          );
+          onOverrideApplied(saved);
+          processed++;
+        }
+        notify(`Pubblicati o aggiornati ${processed} canti nel repertorio ufficiale.`);
+      } else {
+        const noteText =
+          jsonImportNote.trim() || `Importato da file JSON: ${pendingJsonImport.fileName}`;
+        for (const entry of pendingJsonImport.items) {
+          const cats = normalizeSongCategories(entry.song);
+          await submitProposal(
+            {
+              type: entry.kind,
+              songId: entry.existing ? entry.existing.id : '',
+              proposedTitle: entry.song.title,
+              proposedAuthors: entry.song.authors,
+              proposedPage: entry.song.page,
+              proposedLines: entry.song.lines,
+              proposedCategory: cats[0] || undefined,
+              proposedCategories: cats,
+              proposedLanguage: entry.song.language,
+              note: noteText,
+            },
+            actor,
+          );
+          processed++;
+        }
+        notify(
+          `Inviate ${processed} ${processed === 1 ? 'proposta' : 'proposte'} dal file JSON in attesa di approvazione.`,
+        );
+      }
+
+      setPendingJsonImport(null);
+      setJsonImportNote('');
+      await loadDashboardData();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Errore durante l’importazione del file JSON.',
+      );
+    } finally {
+      setImportingJson(false);
     }
   };
 
@@ -804,6 +925,125 @@ export function AdminDashboard({
         )}
       </div>
 
+      {/* Shared hidden JSON file input for collaborators & admins */}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept="application/json,.json"
+        onChange={handleImportSongsJson}
+        className="hidden"
+      />
+
+      {/* JSON Import Preview Banner (visible across tabs once a file is chosen) */}
+      {pendingJsonImport && (
+        <div className="rounded-3xl border border-teal-300/80 dark:border-teal-800 bg-white dark:bg-[#131e21] p-5 sm:p-6 space-y-4 shadow-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-teal-800 dark:text-teal-400">
+                Anteprima importazione JSON · {pendingJsonImport.fileName}
+              </p>
+              <h2 className="font-semibold text-base text-stone-900 dark:text-stone-100 mt-0.5">
+                {pendingJsonImport.items.length}{' '}
+                {pendingJsonImport.items.length === 1 ? 'canto pronto' : 'canti pronti'} (
+                {pendingJsonImport.items.filter((i) => i.kind === 'new').length} nuovi,{' '}
+                {pendingJsonImport.items.filter((i) => i.kind === 'edit').length} aggiornati)
+              </h2>
+              <p className="text-xs text-stone-600 dark:text-stone-400 mt-1 leading-relaxed">
+                {canDirectPublish
+                  ? 'Pubblicazione diretta attiva: i canti verranno salvati subito nel repertorio ufficiale (con salvataggio in cronologia).'
+                  : 'I canti verranno inviati come proposte in attesa di approvazione da parte di un amministratore.'}
+                {pendingJsonImport.unchangedCount > 0
+                  ? ` ${pendingJsonImport.unchangedCount} canti identici già presenti sono stati saltati.`
+                  : ''}
+                {pendingJsonImport.truncatedCount > 0
+                  ? ` Per sicurezza vengono elaborati i primi 30 canti per volta (${pendingJsonImport.truncatedCount} rimasti).`
+                  : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPendingJsonImport(null)}
+              aria-label="Chiudi anteprima JSON"
+              className="min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="max-h-52 overflow-y-auto rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-stone-50 dark:bg-[#0d1517] divide-y divide-stone-200/60 dark:divide-stone-800">
+            {pendingJsonImport.items.map(({song, kind}) => {
+              const cats = normalizeSongCategories(song);
+              return (
+                <div key={song.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-medium text-stone-900 dark:text-stone-100 truncate">
+                      {song.title}
+                    </p>
+                    <p className="text-stone-500 dark:text-stone-400 truncate">
+                      {song.authors.length > 0 ? song.authors.join(', ') : 'Autore non indicato'}
+                      {cats.length > 0 ? ` · ${cats.join(', ')}` : ''}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[11px] font-semibold ${
+                      kind === 'new'
+                        ? 'text-teal-700 dark:text-teal-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {kind === 'new' ? 'Nuovo' : 'Modifica'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {!canDirectPublish && (
+            <div>
+              <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                Nota per l’amministratore (opzionale)
+              </label>
+              <input
+                type="text"
+                value={jsonImportNote}
+                onChange={(e) => setJsonImportNote(e.target.value)}
+                maxLength={500}
+                placeholder="Es. Nuovi canti per l'Avvento"
+                className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+              />
+            </div>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              disabled={importingJson}
+              onClick={() => setPendingJsonImport(null)}
+              className="min-h-[42px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium cursor-pointer"
+            >
+              Annulla
+            </button>
+            <button
+              type="button"
+              disabled={importingJson}
+              onClick={() => void handleConfirmJsonImport()}
+              className="min-h-[42px] px-5 rounded-xl bg-teal-800 hover:bg-teal-900 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              {importingJson ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Upload className="w-4 h-4" />
+              )}
+              {importingJson
+                ? 'Importazione in corso…'
+                : canDirectPublish
+                  ? `Pubblica ${pendingJsonImport.items.length} ${pendingJsonImport.items.length === 1 ? 'canto' : 'canti'}`
+                  : `Invia ${pendingJsonImport.items.length} ${pendingJsonImport.items.length === 1 ? 'proposta' : 'proposte'}`}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* SECTION 1: PROPOSALS */}
       {section === 'proposals' && (
         <div className="space-y-4">
@@ -811,25 +1051,45 @@ export function AdminDashboard({
             <h2 className="font-semibold text-sm text-stone-900 dark:text-stone-100">
               Proposte di inserimento, modifica o correzione
             </h2>
-            <button
-              type="button"
-              onClick={() => {
-                setShowProposalForm((v) => !v);
-                if (!showProposalForm) {
-                  setPropType('new');
-                  setPropSongId('');
-                  setPropTitle('');
-                  setPropAuthors('');
-                  setPropPage('');
-                  setPropBody('');
-                  setPropNote('');
-                }
-              }}
-              className="min-h-[42px] px-4 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <FilePlus2 className="w-4 h-4" />
-              {showProposalForm ? 'Chiudi modulo' : 'Nuova proposta'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                Carica JSON
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadJsonTemplate}
+                className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Modello JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowProposalForm((v) => !v);
+                  if (!showProposalForm) {
+                    setPropType('new');
+                    setPropSongId('');
+                    setPropTitle('');
+                    setPropAuthors('');
+                    setPropPage('');
+                    setPropCategories([]);
+                    setPropLanguage('');
+                    setPropBody('');
+                    setPropNote('');
+                  }
+                }}
+                className="min-h-[42px] px-4 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FilePlus2 className="w-4 h-4" />
+                {showProposalForm ? 'Chiudi modulo' : 'Nuova proposta'}
+              </button>
+            </div>
           </div>
 
           {showProposalForm && (
@@ -894,17 +1154,23 @@ export function AdminDashboard({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
-                    Categoria (opzionale)
+                    Lingua (opzionale)
                   </label>
                   <input
                     type="text"
-                    value={propCategory}
-                    onChange={(e) => setPropCategory(e.target.value)}
-                    placeholder="Es. Ingresso, Salmo, Mariano"
+                    value={propLanguage}
+                    onChange={(e) => setPropLanguage(e.target.value)}
+                    placeholder="Es. Italiano, Latino, Inglese"
                     className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
                   />
                 </div>
               </div>
+
+              <CategoryMultiSelect
+                selected={propCategories}
+                onChange={setPropCategories}
+                label="Categorie proposte (opzionali, multi-selezione)"
+              />
 
               <div>
                 <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
@@ -990,6 +1256,17 @@ export function AdminDashboard({
                       <h3 className="font-semibold text-stone-900 dark:text-stone-100 mt-0.5">
                         {p.proposedTitle} {p.proposedPage > 0 ? `(p. ${p.proposedPage})` : ''}
                       </h3>
+                      {(() => {
+                        const pCats = normalizeSongCategories({
+                          categories: p.proposedCategories,
+                          category: p.proposedCategory,
+                        });
+                        return pCats.length > 0 ? (
+                          <p className="text-xs text-teal-800 dark:text-teal-400 mt-0.5">
+                            Categorie: {pCats.join(', ')}
+                          </p>
+                        ) : null;
+                      })()}
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -1064,32 +1341,23 @@ export function AdminDashboard({
                 <FilePlus2 className="w-4 h-4" />
                 Nuovo canto
               </button>
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Importa JSON
+              </button>
               {isAdmin && (
-                <>
-                  <input
-                    ref={importInputRef}
-                    type="file"
-                    accept="application/json"
-                    onChange={handleImportSongsJson}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => importInputRef.current?.click()}
-                    className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Importa JSON
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleExportBackup}
-                    className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Backup JSON
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={handleExportBackup}
+                  className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Backup JSON
+                </button>
               )}
             </div>
           </div>
@@ -1104,9 +1372,10 @@ export function AdminDashboard({
                   <p className="font-medium text-sm text-stone-900 dark:text-stone-100 truncate">
                     {song.title}
                   </p>
-                  <p className="text-xs text-stone-500 tabular-nums">
+                  <p className="text-xs text-stone-500 tabular-nums truncate">
                     p. {song.page}
                     {song.authors.length > 0 ? ` · ${song.authors.join(', ')}` : ''}
+                    {song.categories.length > 0 ? ` · ${song.categories.join(', ')}` : ''}
                     {song.isModified ? ' · modificato' : ''}
                   </p>
                 </div>
@@ -1357,7 +1626,7 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
                     Autori (separati da virgola)
@@ -1366,17 +1635,6 @@ export function AdminDashboard({
                     type="text"
                     value={editAuthors}
                     onChange={(e) => setEditAuthors(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
-                    Categoria
-                  </label>
-                  <input
-                    type="text"
-                    value={editCategory}
-                    onChange={(e) => setEditCategory(e.target.value)}
                     className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
                   />
                 </div>
@@ -1392,6 +1650,12 @@ export function AdminDashboard({
                   />
                 </div>
               </div>
+
+              <CategoryMultiSelect
+                selected={editCategories}
+                onChange={setEditCategories}
+                label="Categorie liturgiche del canto (multi-selezione)"
+              />
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>

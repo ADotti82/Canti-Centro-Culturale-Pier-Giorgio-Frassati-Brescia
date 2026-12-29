@@ -1,5 +1,6 @@
 import {ArrowUpDown, ChevronRight, Heart, Music, Search, X} from 'lucide-react';
 import {useMemo, useState} from 'react';
+import {ALL_CATEGORIES, CATEGORY_GROUPS} from '../lib/categories';
 import {searchSongs} from '../lib/songData';
 import type {DisplaySettings, EnrichedSong} from '../lib/types';
 
@@ -38,19 +39,27 @@ export function RepertoireView({
     return ['Tutte', ...Array.from(counts.keys()).sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0))];
   }, [songs]);
 
-  const availableCategories = useMemo(() => {
-    const set = new Set<string>();
+  const {categoryCounts, extraCategories} = useMemo(() => {
+    const counts = new Map<string, number>();
+    const officialSet = new Set<string>(ALL_CATEGORIES);
+    const extras = new Set<string>();
     for (const s of songs) {
-      if (s.category && s.category.trim()) set.add(s.category.trim());
+      for (const cat of s.categories) {
+        counts.set(cat, (counts.get(cat) || 0) + 1);
+        if (!officialSet.has(cat)) extras.add(cat);
+      }
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'it'));
+    return {
+      categoryCounts: counts,
+      extraCategories: Array.from(extras).sort((a, b) => a.localeCompare(b, 'it')),
+    };
   }, [songs]);
 
   const filteredMatches = useMemo(() => {
     const baseMatches = searchSongs(songs, query);
     const filtered = baseMatches.filter(({song}) => {
       if (languageFilter !== 'Tutte' && song.detectedLanguage !== languageFilter) return false;
-      if (categoryFilter !== 'Tutte' && (song.category || '') !== categoryFilter) return false;
+      if (categoryFilter !== 'Tutte' && !song.categories.includes(categoryFilter)) return false;
       if (onlyWithChords && !song.hasChords) return false;
       return true;
     });
@@ -151,25 +160,39 @@ export function RepertoireView({
             </div>
           )}
 
-          {/* Category Filter (shown when categories exist in data) */}
-          {availableCategories.length > 0 && (
-            <div className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 dark:border-stone-700/80 bg-stone-50 dark:bg-[#0d1517] px-3 min-h-[40px]">
-              <span className="text-xs text-stone-500">Categoria:</span>
-              <select
-                aria-label="Filtra per categoria"
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-                className="bg-transparent text-xs font-medium text-stone-800 dark:text-stone-200 focus:outline-none cursor-pointer"
-              >
-                <option value="Tutte">Tutte</option>
-                {availableCategories.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          {/* Category Filter (grouped liturgical taxonomy) */}
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 dark:border-stone-700/80 bg-stone-50 dark:bg-[#0d1517] px-3 min-h-[40px] max-w-full">
+            <span className="text-xs text-stone-500 shrink-0">Categoria:</span>
+            <select
+              aria-label="Filtra per categoria"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="bg-transparent text-xs font-medium text-stone-800 dark:text-stone-200 focus:outline-none cursor-pointer max-w-[230px] sm:max-w-[300px] truncate"
+            >
+              <option value="Tutte">Tutte le categorie</option>
+              {CATEGORY_GROUPS.map((group) => (
+                <optgroup key={group.id} label={group.label}>
+                  {group.categories.map((cat) => {
+                    const count = categoryCounts.get(cat) || 0;
+                    return (
+                      <option key={cat} value={cat}>
+                        {cat} ({count})
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              ))}
+              {extraCategories.length > 0 && (
+                <optgroup label="Altre categorie">
+                  {extraCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat} ({categoryCounts.get(cat) || 0})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </div>
 
           {/* Only With Chords Toggle */}
           <button
@@ -218,12 +241,18 @@ export function RepertoireView({
             const isFav = favSet.has(song.id);
             const metaParts = [
               settings.showAuthor && song.authors.length > 0 ? song.authors.join(', ') : null,
-              settings.showCategory && song.category ? song.category : null,
+              settings.showCategory && song.categories.length > 0
+                ? song.categories.join(', ')
+                : null,
               settings.showLanguage && song.detectedLanguage !== 'Italiano'
                 ? song.detectedLanguage
                 : null,
               settings.showKey && song.detectedKey ? `Ton. ${song.detectedKey}` : null,
-              matchReason === 'testo' ? 'trovato nel testo' : null,
+              matchReason === 'categoria'
+                ? 'trovato nella categoria'
+                : matchReason === 'testo'
+                  ? 'trovato nel testo'
+                  : null,
             ].filter(Boolean);
 
             return (

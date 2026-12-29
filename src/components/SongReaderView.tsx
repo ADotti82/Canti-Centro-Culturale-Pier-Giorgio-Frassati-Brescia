@@ -122,7 +122,7 @@ export function SongReaderView({
     settings.showAuthor && song.authors.length > 0 ? song.authors.join(', ') : null,
     settings.showKey && activeKey ? `Tonalità ${activeKey}` : null,
     settings.showLanguage ? song.detectedLanguage : null,
-    settings.showCategory && song.category ? song.category : null,
+    settings.showCategory && song.categories.length > 0 ? song.categories.join(', ') : null,
   ].filter(Boolean);
 
   return (

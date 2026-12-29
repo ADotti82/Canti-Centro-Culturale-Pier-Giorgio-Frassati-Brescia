@@ -1,4 +1,5 @@
 import rawRepertoireData from '../data/canti_puliti.json';
+import {normalizeSongCategories, resolveSongCategories} from './categories';
 import {detectSongKey} from './chords';
 import type {EnrichedSong, RawSong, RepertoireFile, SongLine, SongOverride} from './types';
 
@@ -110,10 +111,16 @@ function findSongWarnings(song: RawSong, allWarnings: string[]): string[] {
 export function enrichSong(
   song: RawSong,
   warningsPool: string[],
-  flags: {isModified: boolean; isCustom: boolean},
+  flags: {isModified: boolean; isCustom: boolean; hasExplicitCategoryField?: boolean},
 ): EnrichedSong {
   const detectedKey = song.key && song.key.trim() ? song.key.trim() : detectSongKey(song.lines);
   const detectedLanguage = detectLanguage(song);
+  const categories = resolveSongCategories(
+    song,
+    detectedLanguage,
+    Boolean(flags.hasExplicitCategoryField),
+  );
+  const primaryCategory = categories[0] || undefined;
   const hasChords = song.lines.some((l) => Boolean(l.chord && l.chord.trim()));
   const translationStartIndex = song.translation
     ? null
@@ -122,6 +129,8 @@ export function enrichSong(
 
   return {
     ...song,
+    category: primaryCategory,
+    categories,
     detectedKey,
     detectedLanguage,
     hasChords,
@@ -135,7 +144,7 @@ export function enrichSong(
       authors: normalizeText((song.authors || []).join(' ')),
       lyrics: normalizeText((song.lines || []).map((l) => l.lyric).join(' ')),
       pageStr: String(song.page),
-      category: normalizeText(song.category || ''),
+      category: normalizeText(categories.join(' ')),
     },
   };
 }
@@ -153,6 +162,10 @@ export function buildMergedRepertoire(
     if (override?.deleted) {
       continue;
     }
+    const hasExplicitCategories = Boolean(
+      override &&
+        (Array.isArray(override.categories) || typeof override.category === 'string'),
+    );
     const merged: RawSong = override
       ? {
           id: baseSong.id,
@@ -161,6 +174,7 @@ export function buildMergedRepertoire(
           page: override.page,
           lines: override.lines,
           ...(override.category ? {category: override.category} : {}),
+          ...(Array.isArray(override.categories) ? {categories: override.categories} : {}),
           ...(override.language ? {language: override.language} : {}),
           ...(override.key ? {key: override.key} : {}),
           ...(override.translation ? {translation: override.translation} : {}),
@@ -172,12 +186,15 @@ export function buildMergedRepertoire(
       enrichSong(merged, baseFile.ocrWarnings || [], {
         isModified: Boolean(override),
         isCustom: false,
+        hasExplicitCategoryField: hasExplicitCategories,
       }),
     );
   }
 
   for (const override of Object.values(overrides)) {
     if (override.deleted || baseIds.has(override.id)) continue;
+    const hasExplicitCategories =
+      Array.isArray(override.categories) || typeof override.category === 'string';
     const customSong: RawSong = {
       id: override.id,
       title: override.title,
@@ -185,6 +202,7 @@ export function buildMergedRepertoire(
       page: override.page,
       lines: override.lines,
       ...(override.category ? {category: override.category} : {}),
+      ...(Array.isArray(override.categories) ? {categories: override.categories} : {}),
       ...(override.language ? {language: override.language} : {}),
       ...(override.key ? {key: override.key} : {}),
       ...(override.translation ? {translation: override.translation} : {}),
@@ -194,6 +212,7 @@ export function buildMergedRepertoire(
       enrichSong(customSong, baseFile.ocrWarnings || [], {
         isModified: true,
         isCustom: true,
+        hasExplicitCategoryField: hasExplicitCategories,
       }),
     );
   }
@@ -204,7 +223,7 @@ export function buildMergedRepertoire(
 export interface SearchMatch {
   song: EnrichedSong;
   score: number;
-  matchReason: 'pagina' | 'titolo' | 'autore' | 'testo' | null;
+  matchReason: 'pagina' | 'titolo' | 'autore' | 'categoria' | 'testo' | null;
 }
 
 export function searchSongs(songs: EnrichedSong[], rawQuery: string): SearchMatch[] {
@@ -240,6 +259,9 @@ export function searchSongs(songs: EnrichedSong[], rawQuery: string): SearchMatc
     } else if (s.authors.includes(query)) {
       score = 520;
       matchReason = 'autore';
+    } else if (s.category.includes(query)) {
+      score = 460;
+      matchReason = 'categoria';
     } else if (s.lyrics.includes(query)) {
       score = 400;
       matchReason = 'testo';
@@ -281,7 +303,12 @@ export function buildExportRepertoireJson(
         page: s.page,
         lines: s.lines.map((l) => ({chord: l.chord, lyric: l.lyric})),
       };
-      if (s.category) clean.category = s.category;
+      if (s.categories.length > 0) {
+        clean.category = s.categories[0];
+        clean.categories = s.categories;
+      } else if (s.category) {
+        clean.category = s.category;
+      }
       if (s.language) clean.language = s.language;
       if (s.key) clean.key = s.key;
       if (s.translation) clean.translation = s.translation;
@@ -289,6 +316,93 @@ export function buildExportRepertoireJson(
       return clean;
     }),
   };
+}
+
+/**
+ * Parses a JSON file uploaded by a collaborator or admin.
+ * Supports: a single song object, an array of songs, or a wrapper `{ songs: [...] }`.
+ */
+export function parseImportedSongsJson(rawText: string): RawSong[] {
+  const parsed: unknown = JSON.parse(rawText);
+  let candidates: unknown[] = [];
+
+  if (Array.isArray(parsed)) {
+    candidates = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.songs)) {
+      candidates = obj.songs;
+    } else if (typeof obj.title === 'string') {
+      candidates = [obj];
+    }
+  }
+
+  const normalized: RawSong[] = [];
+  for (const item of candidates) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+    if (!title) continue;
+
+    let lines: SongLine[] = [];
+    if (Array.isArray(raw.lines)) {
+      lines = raw.lines
+        .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
+        .map((l) => ({
+          chord: typeof l.chord === 'string' ? l.chord : '',
+          lyric: typeof l.lyric === 'string' ? l.lyric : '',
+        }));
+    } else if (typeof raw.text === 'string') {
+      lines = parseChordProLikeEditor(raw.text);
+    }
+
+    const page = Math.max(0, Math.min(9999, Number(raw.page) || 0));
+    const rawId = typeof raw.id === 'string' ? raw.id.trim() : '';
+    const id =
+      rawId && /^[a-zA-Z0-9_-]{1,128}$/.test(rawId) ? rawId : slugifySongId(title, page);
+
+    const authors: string[] = Array.isArray(raw.authors)
+      ? raw.authors.map((a) => String(a || '').trim()).filter(Boolean)
+      : typeof raw.author === 'string' && raw.author.trim()
+        ? raw.author
+            .split(',')
+            .map((a) => a.trim())
+            .filter(Boolean)
+        : [];
+
+    const categories = normalizeSongCategories({
+      categories: raw.categories,
+      category: raw.category,
+    });
+
+    const song: RawSong = {
+      id,
+      title: title.slice(0, 200),
+      authors: authors.slice(0, 20),
+      page,
+      lines: lines.slice(0, 400),
+    };
+    if (categories.length > 0) {
+      song.category = categories[0];
+      song.categories = categories;
+    }
+    if (typeof raw.language === 'string' && raw.language.trim()) {
+      song.language = raw.language.trim().slice(0, 40);
+    }
+    if (typeof raw.key === 'string' && raw.key.trim()) {
+      song.key = raw.key.trim().slice(0, 24);
+    }
+    if (typeof raw.translation === 'string' && raw.translation.trim()) {
+      song.translation = raw.translation.trim().slice(0, 12000);
+    }
+    if (typeof raw.notes === 'string' && raw.notes.trim()) {
+      song.notes = raw.notes.trim().slice(0, 2000);
+    }
+
+    normalized.push(song);
+  }
+
+  return normalized;
 }
 
 export function parseChordProLikeEditor(text: string): SongLine[] {

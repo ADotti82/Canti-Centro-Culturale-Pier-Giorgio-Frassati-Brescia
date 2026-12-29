@@ -10,6 +10,7 @@ export interface RawSong {
   page: number;
   lines: SongLine[];
   category?: string;
+  categories?: string[];
   language?: string;
   key?: string;
   translation?: string;
@@ -42,6 +43,7 @@ export interface SongOverride extends RawSong {
 }
 
 export interface EnrichedSong extends RawSong {
+  categories: string[];
   detectedKey: string | null;
   detectedLanguage: string;
   hasChords: boolean;
@@ -122,6 +124,7 @@ export interface ProposalDoc {
   proposedPage: number;
   proposedLines: SongLine[];
   proposedCategory?: string;
+  proposedCategories?: string[];
   proposedLanguage?: string;
   note: string;
   status: ProposalStatus;

@@ -77,6 +77,14 @@ service cloud.firestore {
         (val.size() == 0 || (val[0] is string && val[0].size() <= 120));
     }
 
+    function isOptionalCategoryList(data, field) {
+      return !(field in data) || (
+        data[field] is list &&
+        data[field].size() <= 10 &&
+        (data[field].size() == 0 || (data[field][0] is string && data[field][0].size() <= 80))
+      );
+    }
+
     function isValidLinesList(val, maxLines) {
       return val is list &&
         val.size() <= maxLines &&
@@ -105,7 +113,7 @@ service cloud.firestore {
 
     function isValidSongOverride(data, songId) {
       return data.keys().hasAll(['id', 'title', 'authors', 'page', 'lines', 'deleted', 'updatedAt', 'updatedBy']) &&
-        data.keys().hasOnly(['id', 'title', 'authors', 'page', 'lines', 'deleted', 'category', 'language', 'key', 'translation', 'notes', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['id', 'title', 'authors', 'page', 'lines', 'deleted', 'category', 'categories', 'language', 'key', 'translation', 'notes', 'updatedAt', 'updatedBy']) &&
         data.id is string && data.id == songId && isValidId(data.id) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         isValidStringList(data.authors, 20) &&
@@ -113,6 +121,7 @@ service cloud.firestore {
         isValidLinesList(data.lines, 400) &&
         data.deleted is bool &&
         isOptionalString(data, 'category', 80) &&
+        isOptionalCategoryList(data, 'categories') &&
         isOptionalString(data, 'language', 40) &&
         isOptionalString(data, 'key', 24) &&
         isOptionalString(data, 'translation', 12000) &&
@@ -128,7 +137,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'type', 'songId', 'proposedTitle', 'proposedAuthors', 'proposedPage',
-          'proposedLines', 'proposedCategory', 'proposedLanguage', 'note', 'status',
+          'proposedLines', 'proposedCategory', 'proposedCategories', 'proposedLanguage', 'note', 'status',
           'authorUid', 'authorName', 'reviewedBy', 'reviewedAt', 'reviewNote', 'createdAt', 'updatedAt'
         ]) &&
         data.type is string && data.type in ['new', 'edit', 'error_report'] &&
@@ -138,6 +147,7 @@ service cloud.firestore {
         data.proposedPage is number && data.proposedPage >= 0 && data.proposedPage <= 9999 &&
         isValidLinesList(data.proposedLines, 400) &&
         isOptionalString(data, 'proposedCategory', 80) &&
+        isOptionalCategoryList(data, 'proposedCategories') &&
         isOptionalString(data, 'proposedLanguage', 40) &&
         data.note is string && data.note.size() <= 2000 &&
         data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
@@ -243,7 +253,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'authors', 'page', 'lines', 'deleted',
-          'category', 'language', 'key', 'translation', 'notes',
+          'category', 'categories', 'language', 'key', 'translation', 'notes',
           'updatedAt', 'updatedBy'
         ]) &&
         (isAdmin() || (isCollaborator() && allowCollaboratorDirectPublish()));
@@ -293,7 +303,7 @@ service cloud.firestore {
             incoming().status == 'pending' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'note', 'proposedTitle', 'proposedAuthors', 'proposedPage',
-              'proposedLines', 'proposedCategory', 'proposedLanguage', 'updatedAt'
+              'proposedLines', 'proposedCategory', 'proposedCategories', 'proposedLanguage', 'updatedAt'
             ])
           )
         );

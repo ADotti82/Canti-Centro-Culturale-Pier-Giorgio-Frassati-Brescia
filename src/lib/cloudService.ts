@@ -26,6 +26,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase';
+import {normalizeSongCategories} from './categories';
 import {slugifySongId} from './songData';
 import {loadCachedOverrides, saveCachedOverrides} from './storage';
 import type {
@@ -236,6 +237,7 @@ export async function fetchRepertoireMeta(): Promise<RepertoireMeta> {
 }
 
 function buildCleanSongDoc(song: RawSong, deleted: boolean, actorUid: string): Record<string, unknown> {
+  const categories = normalizeSongCategories(song);
   const payload: Record<string, unknown> = {
     id: song.id,
     title: song.title.trim().slice(0, 200),
@@ -248,11 +250,14 @@ function buildCleanSongDoc(song: RawSong, deleted: boolean, actorUid: string): R
       chord: String(l.chord || '').slice(0, 300),
       lyric: String(l.lyric || '').slice(0, 2000),
     })),
+    categories,
     deleted,
     updatedAt: serverTimestamp(),
     updatedBy: actorUid,
   };
-  if (song.category?.trim()) payload.category = song.category.trim().slice(0, 80);
+  if (categories.length > 0) {
+    payload.category = categories[0].slice(0, 80);
+  }
   if (song.language?.trim()) payload.language = song.language.trim().slice(0, 40);
   if (song.key?.trim()) payload.key = song.key.trim().slice(0, 24);
   if (song.translation?.trim()) payload.translation = song.translation.trim().slice(0, 12000);
@@ -262,6 +267,7 @@ function buildCleanSongDoc(song: RawSong, deleted: boolean, actorUid: string): R
 
 function stripRawSnapshot(song: RawSong | null): Record<string, unknown> | null {
   if (!song) return null;
+  const categories = normalizeSongCategories(song);
   const clean: Record<string, unknown> = {
     id: song.id,
     title: song.title,
@@ -269,7 +275,10 @@ function stripRawSnapshot(song: RawSong | null): Record<string, unknown> | null 
     page: Number(song.page) || 0,
     lines: (song.lines || []).map((l) => ({chord: l.chord || '', lyric: l.lyric || ''})),
   };
-  if (song.category) clean.category = song.category;
+  if (categories.length > 0) {
+    clean.category = categories[0];
+    clean.categories = categories;
+  }
   if (song.language) clean.language = song.language;
   if (song.key) clean.key = song.key;
   if (song.translation) clean.translation = song.translation;
@@ -356,12 +365,17 @@ export async function submitProposal(
     proposedPage: number;
     proposedLines: SongLine[];
     proposedCategory?: string;
+    proposedCategories?: string[];
     proposedLanguage?: string;
     note: string;
   },
   actor: {uid: string; name: string},
 ): Promise<string> {
   const proposalId = makeRandomId('prop');
+  const proposedCategories = normalizeSongCategories({
+    categories: input.proposedCategories,
+    category: input.proposedCategory,
+  });
   const payload: Record<string, unknown> = {
     type: input.type,
     songId: input.songId && /^[a-zA-Z0-9_-]+$/.test(input.songId) ? input.songId : '',
@@ -382,8 +396,9 @@ export async function submitProposal(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  if (input.proposedCategory?.trim()) {
-    payload.proposedCategory = input.proposedCategory.trim().slice(0, 80);
+  if (proposedCategories.length > 0) {
+    payload.proposedCategory = proposedCategories[0].slice(0, 80);
+    payload.proposedCategories = proposedCategories;
   }
   if (input.proposedLanguage?.trim()) {
     payload.proposedLanguage = input.proposedLanguage.trim().slice(0, 40);
@@ -439,13 +454,18 @@ export async function reviewProposal(
   if (decision === 'approved' && (proposal.type === 'new' || proposal.type === 'edit')) {
     const targetId =
       proposal.songId || slugifySongId(proposal.proposedTitle, proposal.proposedPage);
+    const categories = normalizeSongCategories({
+      categories: proposal.proposedCategories,
+      category: proposal.proposedCategory,
+    });
     const nextSong: RawSong = {
       id: targetId,
       title: proposal.proposedTitle,
       authors: proposal.proposedAuthors,
       page: proposal.proposedPage,
       lines: proposal.proposedLines,
-      ...(proposal.proposedCategory ? {category: proposal.proposedCategory} : {}),
+      categories,
+      ...(categories.length > 0 ? {category: categories[0]} : {}),
       ...(proposal.proposedLanguage ? {language: proposal.proposedLanguage} : {}),
     };
     return saveOfficialSong(
