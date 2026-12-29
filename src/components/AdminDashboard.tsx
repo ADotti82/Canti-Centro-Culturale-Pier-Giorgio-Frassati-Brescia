@@ -1,0 +1,1285 @@
+import type {User} from 'firebase/auth';
+import {
+  Check,
+  CheckCircle2,
+  Download,
+  Edit3,
+  FilePlus2,
+  History,
+  LogIn,
+  LogOut,
+  RotateCcw,
+  Search,
+  Send,
+  Shield,
+  Trash2,
+  Upload,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  deletePendingProposal,
+  fetchAllUsers,
+  fetchProposals,
+  fetchRevisions,
+  publishRepertoireVersion,
+  reviewProposal,
+  saveOfficialSong,
+  signInWithGoogle,
+  signOutAccount,
+  softDeleteOfficialSong,
+  submitProposal,
+  updateUserRole,
+} from '../lib/cloudService';
+import {
+  BASE_REPERTOIRE,
+  buildExportRepertoireJson,
+  formatLinesForEditor,
+  parseChordProLikeEditor,
+  searchSongs,
+  slugifySongId,
+} from '../lib/songData';
+import type {
+  EnrichedSong,
+  ProposalDoc,
+  ProposalType,
+  RawSong,
+  RepertoireMeta,
+  RevisionDoc,
+  SongOverride,
+  UserProfile,
+  UserRole,
+} from '../lib/types';
+
+interface Props {
+  firebaseUser: User | null;
+  profile: UserProfile | null;
+  authLoading: boolean;
+  songs: EnrichedSong[];
+  meta: RepertoireMeta;
+  initialProposalSong: EnrichedSong | null;
+  onClearInitialProposalSong: () => void;
+  onOverrideApplied: (override: SongOverride) => void;
+  onMetaUpdated: (meta: RepertoireMeta) => void;
+}
+
+type AdminSection = 'proposals' | 'songs' | 'users' | 'revisions';
+
+export function AdminDashboard({
+  firebaseUser,
+  profile,
+  authLoading,
+  songs,
+  meta,
+  initialProposalSong,
+  onClearInitialProposalSong,
+  onOverrideApplied,
+  onMetaUpdated,
+}: Props) {
+  const isAdmin = profile?.role === 'admin';
+  const isCollaborator = profile?.role === 'collaborator' || isAdmin;
+
+  const [section, setSection] = useState<AdminSection>('proposals');
+  const [proposals, setProposals] = useState<ProposalDoc[]>([]);
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [revisions, setRevisions] = useState<RevisionDoc[]>([]);
+  const [loadingData, setLoadingData] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Proposal composer state
+  const [showProposalForm, setShowProposalForm] = useState(Boolean(initialProposalSong));
+  const [propType, setPropType] = useState<ProposalType>(initialProposalSong ? 'edit' : 'new');
+  const [propSongId, setPropSongId] = useState(initialProposalSong?.id || '');
+  const [propTitle, setPropTitle] = useState(initialProposalSong?.title || '');
+  const [propAuthors, setPropAuthors] = useState(initialProposalSong?.authors.join(', ') || '');
+  const [propPage, setPropPage] = useState(String(initialProposalSong?.page ?? ''));
+  const [propCategory, setPropCategory] = useState(initialProposalSong?.category || '');
+  const [propLanguage, setPropLanguage] = useState(initialProposalSong?.language || '');
+  const [propBody, setPropBody] = useState(
+    initialProposalSong ? formatLinesForEditor(initialProposalSong.lines) : '',
+  );
+  const [propNote, setPropNote] = useState('');
+
+  // Admin song editor state
+  const [songQuery, setSongQuery] = useState('');
+  const [editingSong, setEditingSong] = useState<RawSong | null>(null);
+  const [isNewSong, setIsNewSong] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editAuthors, setEditAuthors] = useState('');
+  const [editPage, setEditPage] = useState('0');
+  const [editCategory, setEditCategory] = useState('');
+  const [editLanguage, setEditLanguage] = useState('');
+  const [editKey, setEditKey] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editTranslation, setEditTranslation] = useState('');
+  const [editBody, setEditBody] = useState('');
+  const [confirmDeleteSongId, setConfirmDeleteSongId] = useState<string | null>(null);
+
+  // Publish version state
+  const [versionLabel, setVersionLabel] = useState(meta.versionLabel);
+  const [allowDirectPublish, setAllowDirectPublish] = useState(meta.allowDirectCollaboratorPublish);
+  const importInputRef = useRef<HTMLInputElement>(null);
+
+  const songMap = useMemo(() => new Map(songs.map((s) => [s.id, s])), [songs]);
+
+  const notify = (msg: string) => {
+    setErrorMsg(null);
+    setFeedback(msg);
+    setTimeout(() => setFeedback(null), 4000);
+  };
+
+  useEffect(() => {
+    if (initialProposalSong) {
+      setSection('proposals');
+      setShowProposalForm(true);
+      setPropType('edit');
+      setPropSongId(initialProposalSong.id);
+      setPropTitle(initialProposalSong.title);
+      setPropAuthors(initialProposalSong.authors.join(', '));
+      setPropPage(String(initialProposalSong.page));
+      setPropCategory(initialProposalSong.category || '');
+      setPropLanguage(initialProposalSong.language || '');
+      setPropBody(formatLinesForEditor(initialProposalSong.lines));
+      setPropNote('');
+      onClearInitialProposalSong();
+    }
+  }, [initialProposalSong, onClearInitialProposalSong]);
+
+  useEffect(() => {
+    setVersionLabel(meta.versionLabel);
+    setAllowDirectPublish(meta.allowDirectCollaboratorPublish);
+  }, [meta]);
+
+  const loadDashboardData = useCallback(async () => {
+    if (!firebaseUser || !profile || !isCollaborator) return;
+    setLoadingData(true);
+    setErrorMsg(null);
+    try {
+      const [propsList, revList] = await Promise.all([
+        fetchProposals(firebaseUser.uid, isAdmin),
+        fetchRevisions(),
+      ]);
+      setProposals(propsList);
+      setRevisions(revList);
+      if (isAdmin) {
+        const userList = await fetchAllUsers();
+        setUsers(userList);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Errore nel caricamento dati.');
+    } finally {
+      setLoadingData(false);
+    }
+  }, [firebaseUser, profile, isCollaborator, isAdmin]);
+
+  useEffect(() => {
+    void loadDashboardData();
+  }, [loadDashboardData]);
+
+  const filteredSongs = useMemo(
+    () => searchSongs(songs, songQuery).slice(0, 60),
+    [songs, songQuery],
+  );
+
+  const pendingCount = proposals.filter((p) => p.status === 'pending').length;
+
+  const handleSignIn = async () => {
+    setErrorMsg(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Accesso con Google annullato o non riuscito.',
+      );
+    }
+  };
+
+  const handleSubmitProposal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !profile) return;
+    if (!propTitle.trim()) {
+      setErrorMsg('Inserisci il titolo del canto.');
+      return;
+    }
+    try {
+      await submitProposal(
+        {
+          type: propType,
+          songId: propSongId,
+          proposedTitle: propTitle.trim(),
+          proposedAuthors: propAuthors
+            .split(',')
+            .map((a) => a.trim())
+            .filter(Boolean),
+          proposedPage: Number(propPage) || 0,
+          proposedLines: parseChordProLikeEditor(propBody),
+          proposedCategory: propCategory.trim() || undefined,
+          proposedLanguage: propLanguage.trim() || undefined,
+          note: propNote.trim(),
+        },
+        {uid: firebaseUser.uid, name: profile.displayName || profile.email},
+      );
+      setShowProposalForm(false);
+      setPropNote('');
+      notify('Proposta inviata con successo per la revisione.');
+      await loadDashboardData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Invio proposta non riuscito.');
+    }
+  };
+
+  const handleReview = async (proposal: ProposalDoc, decision: 'approved' | 'rejected') => {
+    if (!firebaseUser || !profile || !isAdmin) return;
+    try {
+      const existingSong = proposal.songId ? songMap.get(proposal.songId) || null : null;
+      const applied = await reviewProposal(
+        proposal,
+        decision,
+        decision === 'approved' ? 'Approvata e applicata al repertorio.' : 'Proposta rifiutata.',
+        {uid: firebaseUser.uid, name: profile.displayName || profile.email},
+        existingSong,
+      );
+      if (applied) {
+        onOverrideApplied(applied);
+      }
+      notify(decision === 'approved' ? 'Proposta approvata e applicata.' : 'Proposta rifiutata.');
+      await loadDashboardData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Errore nella revisione.');
+    }
+  };
+
+  const openEditorForSong = (song: EnrichedSong | null) => {
+    if (song) {
+      setIsNewSong(false);
+      setEditingSong(song);
+      setEditTitle(song.title);
+      setEditAuthors(song.authors.join(', '));
+      setEditPage(String(song.page));
+      setEditCategory(song.category || '');
+      setEditLanguage(song.language || '');
+      setEditKey(song.key || '');
+      setEditNotes(song.notes || '');
+      setEditTranslation(song.translation || '');
+      setEditBody(formatLinesForEditor(song.lines));
+    } else {
+      setIsNewSong(true);
+      setEditingSong({id: '', title: '', authors: [], page: 0, lines: []});
+      setEditTitle('');
+      setEditAuthors('');
+      setEditPage(String(Math.max(0, ...songs.map((s) => s.page)) + 1));
+      setEditCategory('');
+      setEditLanguage('Italiano');
+      setEditKey('');
+      setEditNotes('');
+      setEditTranslation('');
+      setEditBody('RE SOL RE || Inserisci qui gli accordi separati da || dal testo\n');
+    }
+  };
+
+  const handleSaveOfficialSong = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !profile || !editingSong) return;
+    if (!editTitle.trim()) {
+      setErrorMsg('Il titolo del canto è obbligatorio.');
+      return;
+    }
+
+    const songId = isNewSong
+      ? slugifySongId(editTitle.trim(), Number(editPage) || 0)
+      : editingSong.id;
+
+    const nextSong: RawSong = {
+      id: songId,
+      title: editTitle.trim(),
+      authors: editAuthors
+        .split(',')
+        .map((a) => a.trim())
+        .filter(Boolean),
+      page: Math.max(0, Number(editPage) || 0),
+      lines: parseChordProLikeEditor(editBody),
+      ...(editCategory.trim() ? {category: editCategory.trim()} : {}),
+      ...(editLanguage.trim() ? {language: editLanguage.trim()} : {}),
+      ...(editKey.trim() ? {key: editKey.trim()} : {}),
+      ...(editNotes.trim() ? {notes: editNotes.trim()} : {}),
+      ...(editTranslation.trim() ? {translation: editTranslation.trim()} : {}),
+    };
+
+    try {
+      const previous = isNewSong ? null : songMap.get(songId) || null;
+      const saved = await saveOfficialSong(
+        nextSong,
+        previous,
+        {uid: firebaseUser.uid, name: profile.displayName || profile.email},
+        isNewSong ? 'create' : 'update',
+        isNewSong ? `Nuovo canto aggiunto: ${nextSong.title}` : `Aggiornato canto: ${nextSong.title}`,
+      );
+      onOverrideApplied(saved);
+      setEditingSong(null);
+      notify(`Canto "${nextSong.title}" salvato nel repertorio ufficiale.`);
+      await loadDashboardData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Salvataggio non riuscito.');
+    }
+  };
+
+  const handleDeleteOfficialSong = async (song: EnrichedSong) => {
+    if (!firebaseUser || !profile || !isAdmin) return;
+    try {
+      const deletedOverride = await softDeleteOfficialSong(song, {
+        uid: firebaseUser.uid,
+        name: profile.displayName || profile.email,
+      });
+      onOverrideApplied(deletedOverride);
+      setConfirmDeleteSongId(null);
+      notify(`Canto "${song.title}" rimosso dal repertorio (ripristinabile dalla cronologia).`);
+      await loadDashboardData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Eliminazione non riuscita.');
+    }
+  };
+
+  const handleRestoreRevision = async (rev: RevisionDoc) => {
+    if (!firebaseUser || !profile || !isAdmin || !rev.previousSnapshot) return;
+    try {
+      const current = songMap.get(rev.songId) || null;
+      const restored = await saveOfficialSong(
+        rev.previousSnapshot,
+        current,
+        {uid: firebaseUser.uid, name: profile.displayName || profile.email},
+        'restore',
+        `Ripristino versione precedente di "${rev.songTitle}"`,
+      );
+      onOverrideApplied(restored);
+      notify(`Ripristinata la versione precedente di "${rev.songTitle}".`);
+      await loadDashboardData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Ripristino non riuscito.');
+    }
+  };
+
+  const handleRoleChange = async (targetUid: string, nextRole: UserRole) => {
+    try {
+      await updateUserRole(targetUid, nextRole);
+      setUsers((prev) => prev.map((u) => (u.uid === targetUid ? {...u, role: nextRole} : u)));
+      notify('Ruolo aggiornato con successo.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Aggiornamento ruolo non riuscito.');
+    }
+  };
+
+  const handlePublishMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !isAdmin) return;
+    try {
+      const updated = await publishRepertoireVersion(
+        {
+          version: meta.version + 1,
+          versionLabel: versionLabel.trim() || `v${meta.version + 1}`,
+          allowDirectCollaboratorPublish: allowDirectPublish,
+        },
+        firebaseUser.uid,
+      );
+      onMetaUpdated(updated);
+      notify(`Pubblicata nuova versione del repertorio: ${updated.versionLabel}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Pubblicazione non riuscita.');
+    }
+  };
+
+  const handleExportBackup = () => {
+    const exported = buildExportRepertoireJson(BASE_REPERTOIRE, songs);
+    const blob = new Blob([JSON.stringify(exported, null, 2)], {type: 'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `backup_canti_comunita_v${meta.version}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify('Backup JSON scaricato.');
+  };
+
+  const handleImportSongsJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !firebaseUser || !profile || !isAdmin) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const list: RawSong[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed.songs) ? parsed.songs : [];
+      if (!list.length) throw new Error('Nessun canto trovato nel file JSON.');
+
+      // Apply only changed or new songs (up to 30 per batch to keep quotas gentle)
+      let count = 0;
+      for (const item of list.slice(0, 30)) {
+        if (!item?.title || !Array.isArray(item.lines)) continue;
+        const id = item.id && /^[a-zA-Z0-9_-]+$/.test(item.id)
+          ? item.id
+          : slugifySongId(item.title, item.page);
+        const existing = songMap.get(id) || null;
+        if (
+          existing &&
+          existing.title === item.title &&
+          existing.page === item.page &&
+          JSON.stringify(existing.lines) === JSON.stringify(item.lines)
+        ) {
+          continue;
+        }
+        const saved = await saveOfficialSong(
+          {...item, id, authors: Array.isArray(item.authors) ? item.authors : []},
+          existing,
+          {uid: firebaseUser.uid, name: profile.displayName || profile.email},
+          'import',
+          `Importazione JSON: ${item.title}`,
+        );
+        onOverrideApplied(saved);
+        count++;
+      }
+      notify(
+        count > 0
+          ? `Importati o aggiornati ${count} canti nel repertorio ufficiale.`
+          : 'Tutti i canti del file sono già allineati al repertorio attuale.',
+      );
+      await loadDashboardData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'File JSON non valido.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  // -------------------------------------------------------
+  // Unauthenticated View
+  // -------------------------------------------------------
+  if (authLoading) {
+    return (
+      <div className="rounded-3xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] p-10 text-center text-sm text-stone-500">
+        Verifica sessione in corso...
+      </div>
+    );
+  }
+
+  if (!firebaseUser || !profile) {
+    return (
+      <div className="max-w-xl mx-auto py-6">
+        <div className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-6 sm:p-8 space-y-5 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-teal-800/10 dark:bg-teal-400/10 text-teal-800 dark:text-teal-300 flex items-center justify-center mx-auto">
+            <Shield className="w-6 h-6" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-display text-2xl font-semibold text-stone-900 dark:text-stone-50">
+              Area Collaboratori e Amministrazione
+            </h1>
+            <p className="text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
+              La consultazione pubblica del canzoniere non richiede alcun accesso. Accedi con il tuo account Google solo se sei un collaboratore autorizzato o un amministratore della comunità.
+            </p>
+          </div>
+          {errorMsg && (
+            <p className="text-xs text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/30 rounded-xl p-3">
+              {errorMsg}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={handleSignIn}
+            className="min-h-[48px] px-6 rounded-xl bg-teal-800 hover:bg-teal-900 dark:bg-teal-600 dark:hover:bg-teal-500 text-white font-medium text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <LogIn className="w-4 h-4" />
+            Accedi con Google
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // -------------------------------------------------------
+  // Authenticated Viewer (Not yet authorized)
+  // -------------------------------------------------------
+  if (!isCollaborator) {
+    return (
+      <div className="max-w-xl mx-auto py-6">
+        <div className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-6 sm:p-8 space-y-5">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                Account connesso · Utente pubblico
+              </p>
+              <h1 className="font-display text-2xl font-semibold text-stone-900 dark:text-stone-50 mt-1">
+                {profile.displayName}
+              </h1>
+              <p className="text-sm text-stone-500 dark:text-stone-400">{profile.email}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void signOutAccount()}
+              className="min-h-[40px] px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-600 dark:text-stone-300 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Esci
+            </button>
+          </div>
+
+          <div className="rounded-2xl bg-stone-50 dark:bg-[#0d1517] border border-stone-200/80 dark:border-stone-800 p-4 text-sm text-stone-700 dark:text-stone-300 leading-relaxed">
+            Il tuo profilo è registrato in sola lettura. Per proporre nuovi canti o modifiche al repertorio ufficiale, chiedi a un amministratore della comunità di abilitare il ruolo <strong>Collaboratore</strong> per l’indirizzo <strong>{profile.email}</strong>.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // -------------------------------------------------------
+  // Authorized Collaborator / Admin Dashboard
+  // -------------------------------------------------------
+  return (
+    <div className="space-y-6 pb-10">
+      {/* Header */}
+      <div className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-teal-800 dark:text-teal-400">
+            {isAdmin ? 'Pannello Amministratore' : 'Area Collaboratore'}
+          </p>
+          <h1 className="font-display text-2xl font-semibold text-stone-900 dark:text-stone-50 mt-0.5">
+            {profile.displayName}
+          </h1>
+          <p className="text-xs text-stone-500 dark:text-stone-400">
+            {profile.email} · {meta.versionLabel}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void signOutAccount()}
+          className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          Disconnetti
+        </button>
+      </div>
+
+      {/* KPI Strip (Admins) */}
+      {isAdmin && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-4">
+            <p className="text-xs text-stone-500 dark:text-stone-400">Canti nel repertorio</p>
+            <p className="text-2xl font-bold text-stone-900 dark:text-stone-50 tabular-nums mt-1">
+              {songs.length}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-4">
+            <p className="text-xs text-stone-500 dark:text-stone-400">Proposte in attesa</p>
+            <p className="text-2xl font-bold text-amber-700 dark:text-amber-400 tabular-nums mt-1">
+              {pendingCount}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-4">
+            <p className="text-xs text-stone-500 dark:text-stone-400">Collaboratori e admin</p>
+            <p className="text-2xl font-bold text-teal-800 dark:text-teal-400 tabular-nums mt-1">
+              {users.filter((u) => u.role === 'collaborator' || u.role === 'admin').length}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-4">
+            <p className="text-xs text-stone-500 dark:text-stone-400">Revisioni salvate</p>
+            <p className="text-2xl font-bold text-stone-900 dark:text-stone-50 tabular-nums mt-1">
+              {revisions.length}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {feedback && (
+        <div
+          role="status"
+          className="rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 px-4 py-3 text-xs font-medium text-teal-900 dark:text-teal-200 flex items-center gap-2"
+        >
+          <Check className="w-4 h-4 shrink-0" />
+          {feedback}
+        </div>
+      )}
+      {errorMsg && (
+        <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-4 py-3 text-xs text-red-800 dark:text-red-300">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Section Tabs */}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setSection('proposals')}
+          className={`min-h-[42px] px-4 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+            section === 'proposals'
+              ? 'bg-teal-800 text-white dark:bg-teal-600'
+              : 'border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-stone-700 dark:text-stone-300'
+          }`}
+        >
+          <Send className="w-3.5 h-3.5" />
+          Proposte ({proposals.length})
+        </button>
+
+        {(isAdmin || meta.allowDirectCollaboratorPublish) && (
+          <button
+            type="button"
+            onClick={() => setSection('songs')}
+            className={`min-h-[42px] px-4 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+              section === 'songs'
+                ? 'bg-teal-800 text-white dark:bg-teal-600'
+                : 'border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-stone-700 dark:text-stone-300'
+            }`}
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            Gestione canti
+          </button>
+        )}
+
+        {isAdmin && (
+          <>
+            <button
+              type="button"
+              onClick={() => setSection('users')}
+              className={`min-h-[42px] px-4 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                section === 'users'
+                  ? 'bg-teal-800 text-white dark:bg-teal-600'
+                  : 'border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-stone-700 dark:text-stone-300'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Collaboratori ({users.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('revisions')}
+              className={`min-h-[42px] px-4 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                section === 'revisions'
+                  ? 'bg-teal-800 text-white dark:bg-teal-600'
+                  : 'border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-stone-700 dark:text-stone-300'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              Cronologia e versione
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* SECTION 1: PROPOSALS */}
+      {section === 'proposals' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold text-sm text-stone-900 dark:text-stone-100">
+              Proposte di inserimento, modifica o correzione
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                setShowProposalForm((v) => !v);
+                if (!showProposalForm) {
+                  setPropType('new');
+                  setPropSongId('');
+                  setPropTitle('');
+                  setPropAuthors('');
+                  setPropPage('');
+                  setPropBody('');
+                  setPropNote('');
+                }
+              }}
+              className="min-h-[42px] px-4 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <FilePlus2 className="w-4 h-4" />
+              {showProposalForm ? 'Chiudi modulo' : 'Nuova proposta'}
+            </button>
+          </div>
+
+          {showProposalForm && (
+            <form
+              onSubmit={handleSubmitProposal}
+              className="rounded-3xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 sm:p-6 space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Tipo proposta
+                  </label>
+                  <select
+                    value={propType}
+                    onChange={(e) => setPropType(e.target.value as ProposalType)}
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  >
+                    <option value="new">Nuovo canto</option>
+                    <option value="edit">Modifica canto esistente</option>
+                    <option value="error_report">Segnalazione errore</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Titolo del canto *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={propTitle}
+                    onChange={(e) => setPropTitle(e.target.value)}
+                    maxLength={200}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Autori (separati da virgola)
+                  </label>
+                  <input
+                    type="text"
+                    value={propAuthors}
+                    onChange={(e) => setPropAuthors(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Numero pagina
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={9999}
+                    value={propPage}
+                    onChange={(e) => setPropPage(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Categoria (opzionale)
+                  </label>
+                  <input
+                    type="text"
+                    value={propCategory}
+                    onChange={(e) => setPropCategory(e.target.value)}
+                    placeholder="Es. Ingresso, Salmo, Mariano"
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                  Testo e accordi (formato riga: <code>ACCORDI || Testo della riga</code>)
+                </label>
+                <textarea
+                  rows={8}
+                  value={propBody}
+                  onChange={(e) => setPropBody(e.target.value)}
+                  className="w-full p-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] font-chords text-xs leading-relaxed"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                  Note o descrizione dell’errore segnalato
+                </label>
+                <textarea
+                  rows={2}
+                  value={propNote}
+                  onChange={(e) => setPropNote(e.target.value)}
+                  placeholder="Spiega brevemente la modifica o l’errore rilevato..."
+                  className="w-full p-3 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowProposalForm(false)}
+                  className="min-h-[42px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium cursor-pointer"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[42px] px-5 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-xs font-medium cursor-pointer"
+                >
+                  Invia proposta
+                </button>
+              </div>
+            </form>
+          )}
+
+          {loadingData ? (
+            <p className="text-xs text-stone-500">Caricamento proposte...</p>
+          ) : proposals.length === 0 ? (
+            <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-8 text-center text-sm text-stone-500">
+              Nessuna proposta presente.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {proposals.map((p) => (
+                <div
+                  key={p.id}
+                  className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-4 sm:p-5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs text-stone-500 dark:text-stone-400">
+                        {p.type === 'new'
+                          ? 'Nuovo canto'
+                          : p.type === 'edit'
+                            ? 'Modifica'
+                            : 'Segnalazione errore'}{' '}
+                        · {p.authorName} ·{' '}
+                        <span
+                          className={
+                            p.status === 'approved'
+                              ? 'text-teal-700 dark:text-teal-400 font-semibold'
+                              : p.status === 'rejected'
+                                ? 'text-red-700 dark:text-red-400 font-semibold'
+                                : 'text-amber-700 dark:text-amber-400 font-semibold'
+                          }
+                        >
+                          {p.status === 'approved'
+                            ? 'Approvata'
+                            : p.status === 'rejected'
+                              ? 'Rifiutata'
+                              : 'In attesa'}
+                        </span>
+                      </p>
+                      <h3 className="font-semibold text-stone-900 dark:text-stone-100 mt-0.5">
+                        {p.proposedTitle} {p.proposedPage > 0 ? `(p. ${p.proposedPage})` : ''}
+                      </h3>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {isAdmin && p.status === 'pending' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleReview(p, 'approved')}
+                            className="min-h-[38px] px-3 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Approva
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleReview(p, 'rejected')}
+                            className="min-h-[38px] px-3 rounded-xl border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            Rifiuta
+                          </button>
+                        </>
+                      )}
+                      {p.status === 'pending' && p.authorUid === firebaseUser.uid && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deletePendingProposal(p.id);
+                            notify('Proposta ritirata.');
+                            await loadDashboardData();
+                          }}
+                          className="min-h-[38px] px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
+                        >
+                          Ritira
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {p.note && (
+                    <p className="text-xs text-stone-600 dark:text-stone-300 bg-stone-50 dark:bg-[#0d1517] rounded-xl p-3">
+                      {p.note}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SECTION 2: OFFICIAL SONGS MANAGEMENT */}
+      {section === 'songs' && (isAdmin || meta.allowDirectCollaboratorPublish) && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={songQuery}
+                onChange={(e) => setSongQuery(e.target.value)}
+                placeholder="Cerca canto da modificare..."
+                className="w-full min-h-[42px] pl-10 pr-4 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-sm"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openEditorForSong(null)}
+                className="min-h-[42px] px-4 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FilePlus2 className="w-4 h-4" />
+                Nuovo canto
+              </button>
+              {isAdmin && (
+                <>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept="application/json"
+                    onChange={handleImportSongsJson}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => importInputRef.current?.click()}
+                    className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Importa JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportBackup}
+                    className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Backup JSON
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] divide-y divide-stone-100 dark:divide-stone-800 overflow-hidden">
+            {filteredSongs.map(({song}) => (
+              <div
+                key={song.id}
+                className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-stone-50/80 dark:hover:bg-stone-800/30"
+              >
+                <div className="min-w-0">
+                  <p className="font-medium text-sm text-stone-900 dark:text-stone-100 truncate">
+                    {song.title}
+                  </p>
+                  <p className="text-xs text-stone-500 tabular-nums">
+                    p. {song.page}
+                    {song.authors.length > 0 ? ` · ${song.authors.join(', ')}` : ''}
+                    {song.isModified ? ' · modificato' : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openEditorForSong(song)}
+                    className="min-h-[38px] px-3 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                  >
+                    Modifica
+                  </button>
+                  {isAdmin && (
+                    confirmDeleteSongId === song.id ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteOfficialSong(song)}
+                        className="min-h-[38px] px-3 rounded-lg bg-red-700 text-white text-xs font-medium cursor-pointer"
+                      >
+                        Conferma
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteSongId(song.id)}
+                        aria-label={`Elimina ${song.title}`}
+                        className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 3: USERS & ROLES (ADMIN ONLY) */}
+      {section === 'users' && isAdmin && (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] divide-y divide-stone-100 dark:divide-stone-800 overflow-hidden">
+            {users.map((u) => (
+              <div
+                key={u.uid}
+                className="p-4 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="font-medium text-sm text-stone-900 dark:text-stone-100">
+                    {u.displayName}
+                  </p>
+                  <p className="text-xs text-stone-500">{u.email}</p>
+                </div>
+                <select
+                  aria-label={`Ruolo di ${u.displayName}`}
+                  disabled={u.uid === firebaseUser.uid}
+                  value={u.role}
+                  onChange={(e) => void handleRoleChange(u.uid, e.target.value as UserRole)}
+                  className="min-h-[40px] px-3 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-xs font-medium disabled:opacity-60 cursor-pointer"
+                >
+                  <option value="viewer">Utente pubblico (solo lettura)</option>
+                  <option value="collaborator">Collaboratore</option>
+                  <option value="admin">Amministratore</option>
+                </select>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 4: REVISIONS & PUBLISH VERSION (ADMIN ONLY) */}
+      {section === 'revisions' && isAdmin && (
+        <div className="space-y-6">
+          <form
+            onSubmit={handlePublishMeta}
+            className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 sm:p-6 space-y-4"
+          >
+            <h2 className="font-semibold text-sm text-stone-900 dark:text-stone-100">
+              Pubblicazione versione repertorio e permessi collaboratori
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                  Etichetta nuova versione (attuale: v{meta.version})
+                </label>
+                <input
+                  type="text"
+                  value={versionLabel}
+                  onChange={(e) => setVersionLabel(e.target.value)}
+                  maxLength={60}
+                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                />
+              </div>
+              <label className="flex items-center gap-3 pt-4 sm:pt-5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowDirectPublish}
+                  onChange={(e) => setAllowDirectPublish(e.target.checked)}
+                  className="w-4 h-4 accent-teal-800"
+                />
+                <span className="text-xs text-stone-700 dark:text-stone-300">
+                  Consenti ai collaboratori di salvare modifiche direttamente (senza approvazione preventiva)
+                </span>
+              </label>
+            </div>
+            <button
+              type="submit"
+              className="min-h-[42px] px-5 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-xs font-medium cursor-pointer"
+            >
+              Pubblica versione v{meta.version + 1}
+            </button>
+          </form>
+
+          <div className="space-y-2.5">
+            <h2 className="font-semibold text-sm text-stone-900 dark:text-stone-100">
+              Cronologia delle revisioni
+            </h2>
+            {revisions.length === 0 ? (
+              <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-6 text-xs text-stone-500">
+                Nessuna modifica ancora registrata nel database cloud.
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] divide-y divide-stone-100 dark:divide-stone-800 overflow-hidden">
+                {revisions.map((rev) => (
+                  <div
+                    key={rev.id}
+                    className="p-4 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-sm text-stone-900 dark:text-stone-100">
+                        {rev.summary}
+                      </p>
+                      <p className="text-xs text-stone-500">
+                        {rev.actorName} · azione: {rev.action} · canto: {rev.songTitle}
+                      </p>
+                    </div>
+                    {rev.previousSnapshot && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRestoreRevision(rev)}
+                        className="min-h-[38px] px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium text-teal-800 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Ripristina
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Official Song Editor Modal */}
+      {editingSong && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Editor canto ufficiale"
+        >
+          <form
+            onSubmit={handleSaveOfficialSong}
+            className="w-full sm:max-w-2xl max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#131e21] border border-stone-200 dark:border-stone-800 overflow-hidden shadow-xl"
+          >
+            <div className="px-5 py-4 border-b border-stone-100 dark:border-stone-800 flex items-center justify-between">
+              <h2 className="font-display text-lg font-semibold text-stone-900 dark:text-stone-100">
+                {isNewSong ? 'Nuovo canto ufficiale' : `Modifica: ${editingSong.title}`}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditingSong(null)}
+                aria-label="Chiudi editor"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Titolo *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Pagina
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={9999}
+                    value={editPage}
+                    onChange={(e) => setEditPage(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Autori (separati da virgola)
+                  </label>
+                  <input
+                    type="text"
+                    value={editAuthors}
+                    onChange={(e) => setEditAuthors(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Categoria
+                  </label>
+                  <input
+                    type="text"
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Lingua
+                  </label>
+                  <input
+                    type="text"
+                    value={editLanguage}
+                    onChange={(e) => setEditLanguage(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Tonalità esplicita (opzionale)
+                  </label>
+                  <input
+                    type="text"
+                    value={editKey}
+                    onChange={(e) => setEditKey(e.target.value)}
+                    placeholder="Es. RE, SI-, SOL"
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                    Note esecutive (opzionale)
+                  </label>
+                  <input
+                    type="text"
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                  Righe del canto (<code>ACCORDI || Testo</code> oppure solo testo)
+                </label>
+                <textarea
+                  rows={10}
+                  value={editBody}
+                  onChange={(e) => setEditBody(e.target.value)}
+                  className="w-full p-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] font-chords text-xs leading-relaxed"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                  Traduzione (opzionale)
+                </label>
+                <textarea
+                  rows={3}
+                  value={editTranslation}
+                  onChange={(e) => setEditTranslation(e.target.value)}
+                  className="w-full p-3 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-4 border-t border-stone-100 dark:border-stone-800 flex justify-end gap-2 bg-stone-50/60 dark:bg-[#0d1517]/60">
+              <button
+                type="button"
+                onClick={() => setEditingSong(null)}
+                className="min-h-[44px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-xs font-medium cursor-pointer"
+              >
+                Salva nel repertorio
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

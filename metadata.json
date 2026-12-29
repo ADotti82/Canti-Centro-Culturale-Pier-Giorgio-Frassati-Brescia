@@ -1,0 +1,8 @@
+{
+  "name": "Canti della Comunità",
+  "description": "Canzoniere digitale comunitario installabile (PWA) per consultare, ricercare, trasporre gli accordi, preparare scalette e condividere i canti della liturgia e della preghiera.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

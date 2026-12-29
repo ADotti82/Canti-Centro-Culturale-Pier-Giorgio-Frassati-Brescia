@@ -1,0 +1,515 @@
+import {onAuthStateChanged, type User} from 'firebase/auth';
+import {
+  BookOpen,
+  Heart,
+  Home,
+  ListMusic,
+  Settings,
+  ShieldCheck,
+} from 'lucide-react';
+import {useCallback, useEffect, useMemo, useState} from 'react';
+import {AdminDashboard} from './components/AdminDashboard';
+import {CelebrationMode} from './components/CelebrationMode';
+import {FavoritesView} from './components/FavoritesView';
+import {HomeView} from './components/HomeView';
+import {OfflineIndicator} from './components/OfflineIndicator';
+import {PWAInstallButton} from './components/PWAInstallButton';
+import {RepertoireView} from './components/RepertoireView';
+import {SetlistsView} from './components/SetlistsView';
+import {SettingsView} from './components/SettingsView';
+import {SongReaderView} from './components/SongReaderView';
+import {auth} from './firebase';
+import {
+  ensureUserProfile,
+  fetchRepertoireMeta,
+  fetchSharedSetlist,
+  fetchSongOverrides,
+} from './lib/cloudService';
+import {BASE_REPERTOIRE, buildMergedRepertoire} from './lib/songData';
+import {
+  DEFAULT_SETTINGS,
+  loadCachedOverrides,
+  loadFavorites,
+  loadRecents,
+  loadSetlists,
+  loadSettings,
+  loadTranspositions,
+  saveCachedOverrides,
+  saveFavorites,
+  saveRecents,
+  saveSetlists,
+  saveSettings,
+  saveTranspositions,
+} from './lib/storage';
+import type {
+  AppTab,
+  DisplaySettings,
+  EnrichedSong,
+  RepertoireMeta,
+  Setlist,
+  SetlistItem,
+  SharedSetlistPayload,
+  SongOverride,
+  UserProfile,
+} from './lib/types';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [selectedSongId, setSelectedSongId] = useState<string | null>(null);
+  const [repertoireSearchSeed, setRepertoireSearchSeed] = useState('');
+
+  // Persisted local user preferences & personal data
+  const [settings, setSettings] = useState<DisplaySettings>(loadSettings);
+  const [favorites, setFavorites] = useState<string[]>(loadFavorites);
+  const [recents, setRecents] = useState<string[]>(loadRecents);
+  const [setlists, setSetlists] = useState<Setlist[]>(loadSetlists);
+  const [transpositions, setTranspositions] = useState<Record<string, number>>(loadTranspositions);
+
+  // Cloud repertoire overrides & meta (merged seamlessly over all 253 local songs)
+  const [overrides, setOverrides] = useState<Record<string, SongOverride>>(loadCachedOverrides);
+  const [meta, setMeta] = useState<RepertoireMeta>({
+    version: 1,
+    versionLabel: '1.0 — Edizione comunitaria',
+    allowDirectCollaboratorPublish: false,
+  });
+
+  // Firebase Auth & Server-Enforced Role Profile
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [proposalSeedSong, setProposalSeedSong] = useState<EnrichedSong | null>(null);
+
+  // Shared Setlist (?scaletta=<id>)
+  const [sharedSetlist, setSharedSetlist] = useState<SharedSetlistPayload | null>(null);
+
+  // Celebration Mode state
+  const [celebrationState, setCelebrationState] = useState<{
+    title: string;
+    items: SetlistItem[];
+    initialIndex: number;
+  } | null>(null);
+
+  // Merged 253+ songs repertoire
+  const songs = useMemo(
+    () => buildMergedRepertoire(BASE_REPERTOIRE, overrides),
+    [overrides],
+  );
+
+  const selectedSong = useMemo(
+    () => (selectedSongId ? songs.find((s) => s.id === selectedSongId) || null : null),
+    [songs, selectedSongId],
+  );
+
+  // Theme application (light / dark / system)
+  useEffect(() => {
+    const root = document.documentElement;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+
+    const apply = () => {
+      const useDark =
+        settings.theme === 'dark' || (settings.theme === 'system' && media.matches);
+      root.classList.toggle('dark', useDark);
+    };
+    apply();
+    media.addEventListener('change', apply);
+    return () => media.removeEventListener('change', apply);
+  }, [settings.theme]);
+
+  // Background cloud sync (repertoire overrides + meta + shared setlist URL param)
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const [cloudOverrides, cloudMeta] = await Promise.all([
+        fetchSongOverrides(),
+        fetchRepertoireMeta(),
+      ]);
+      if (!active) return;
+      setOverrides(cloudOverrides);
+      setMeta(cloudMeta);
+    })();
+
+    const params = new URLSearchParams(window.location.search);
+    const shareId = params.get('scaletta');
+    if (shareId) {
+      void fetchSharedSetlist(shareId)
+        .then((payload) => {
+          if (active && payload) {
+            setSharedSetlist(payload);
+            setActiveTab('setlists');
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auth listener
+  useEffect(() => {
+    return onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        try {
+          const prof = await ensureUserProfile(user);
+          setUserProfile(prof);
+        } catch {
+          setUserProfile(null);
+        }
+      } else {
+        setUserProfile(null);
+      }
+      setAuthLoading(false);
+    });
+  }, []);
+
+  // State updaters with immediate localStorage persistence
+  const updateSettings = useCallback((patch: Partial<DisplaySettings>) => {
+    setSettings((prev) => {
+      const next = {...prev, ...patch};
+      saveSettings(next);
+      return next;
+    });
+  }, []);
+
+  const resetSettings = useCallback(() => {
+    setSettings(DEFAULT_SETTINGS);
+    saveSettings(DEFAULT_SETTINGS);
+  }, []);
+
+  const toggleFavorite = useCallback((songId: string) => {
+    setFavorites((prev) => {
+      const next = prev.includes(songId)
+        ? prev.filter((id) => id !== songId)
+        : [songId, ...prev];
+      saveFavorites(next);
+      return next;
+    });
+  }, []);
+
+  const openSong = useCallback((songId: string, overrideTranspose?: number) => {
+    setSelectedSongId(songId);
+    if (overrideTranspose !== undefined) {
+      setTranspositions((prev) => {
+        const next = {...prev, [songId]: overrideTranspose};
+        saveTranspositions(next);
+        return next;
+      });
+    }
+    setRecents((prev) => {
+      const next = [songId, ...prev.filter((id) => id !== songId)].slice(0, 20);
+      saveRecents(next);
+      return next;
+    });
+    window.scrollTo({top: 0, behavior: 'instant'});
+  }, []);
+
+  const updateSetlists = useCallback((next: Setlist[]) => {
+    setSetlists(next);
+    saveSetlists(next);
+  }, []);
+
+  const handleAddToSetlist = useCallback(
+    (setlistId: string, songId: string, transpose: number) => {
+      setSetlists((prev) => {
+        const next = prev.map((sl) =>
+          sl.id === setlistId
+            ? {
+                ...sl,
+                updatedAt: new Date().toISOString(),
+                items: [...sl.items, {songId, note: '', transpose}],
+              }
+            : sl,
+        );
+        saveSetlists(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleCreateSetlistWithSong = useCallback(
+    (title: string, songId: string, transpose: number) => {
+      const now = new Date().toISOString();
+      const created: Setlist = {
+        id: `sl_${Date.now()}`,
+        title,
+        notes: '',
+        items: [{songId, note: '', transpose}],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setSetlists((prev) => {
+        const next = [created, ...prev];
+        saveSetlists(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleSaveSharedLocally = useCallback((shared: SharedSetlistPayload) => {
+    const now = new Date().toISOString();
+    const copy: Setlist = {
+      id: `sl_${Date.now()}`,
+      title: shared.title,
+      notes: shared.notes,
+      items: shared.items.map((it) => ({...it})),
+      createdAt: now,
+      updatedAt: now,
+    };
+    setSetlists((prev) => {
+      const next = [copy, ...prev];
+      saveSetlists(next);
+      return next;
+    });
+  }, []);
+
+  const handleNavigate = useCallback((tab: AppTab, initialSearch?: string) => {
+    setSelectedSongId(null);
+    if (initialSearch !== undefined) {
+      setRepertoireSearchSeed(initialSearch);
+    }
+    setActiveTab(tab);
+    window.scrollTo({top: 0, behavior: 'instant'});
+  }, []);
+
+  const handleOverrideApplied = useCallback((override: SongOverride) => {
+    setOverrides((prev) => {
+      const next = {...prev, [override.id]: override};
+      saveCachedOverrides(next);
+      return next;
+    });
+  }, []);
+
+  const navItems: {id: AppTab; label: string; icon: typeof Home}[] = [
+    {id: 'home', label: 'Home', icon: Home},
+    {id: 'repertoire', label: 'Repertorio', icon: BookOpen},
+    {id: 'setlists', label: 'Scalette', icon: ListMusic},
+    {id: 'favorites', label: 'Preferiti', icon: Heart},
+    {id: 'settings', label: 'Impostazioni', icon: Settings},
+  ];
+
+  const canPropose =
+    userProfile?.role === 'collaborator' || userProfile?.role === 'admin';
+
+  return (
+    <div className="min-h-screen bg-stone-50 dark:bg-[#0d1517] text-stone-900 dark:text-stone-100 flex flex-col lg:flex-row">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 border-r border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#101a1d] z-30">
+        <div className="p-5 border-b border-stone-100 dark:border-stone-800/80 flex items-center gap-3">
+          <img src="/icon.svg" alt="" className="w-9 h-9 rounded-xl shrink-0" />
+          <div className="min-w-0">
+            <p className="font-display font-semibold text-base text-stone-900 dark:text-stone-50 truncate">
+              Canti della Comunità
+            </p>
+            <p className="text-[11px] text-stone-500 tabular-nums">{songs.length} canti</p>
+          </div>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1" aria-label="Navigazione principale">
+          {navItems.map(({id, label, icon: Icon}) => {
+            const active = !selectedSong && activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => handleNavigate(id)}
+                className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-teal-800/10 dark:bg-teal-400/15 text-teal-900 dark:text-teal-200'
+                    : 'text-stone-600 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800/60 hover:text-stone-900 dark:hover:text-stone-100'
+                }`}
+              >
+                <Icon className="w-[18px] h-[18px] shrink-0" />
+                {label}
+              </button>
+            );
+          })}
+
+          <div className="pt-3 mt-3 border-t border-stone-100 dark:border-stone-800/80">
+            <button
+              type="button"
+              onClick={() => handleNavigate('admin')}
+              className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer ${
+                !selectedSong && activeTab === 'admin'
+                  ? 'bg-teal-800/10 dark:bg-teal-400/15 text-teal-900 dark:text-teal-200'
+                  : 'text-stone-600 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800/60'
+              }`}
+            >
+              <ShieldCheck className="w-[18px] h-[18px] shrink-0" />
+              Area Collaboratori
+            </button>
+          </div>
+        </nav>
+
+        <div className="p-4 border-t border-stone-100 dark:border-stone-800/80">
+          <PWAInstallButton variant="compact" />
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
+        <OfflineIndicator />
+
+        <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-24 lg:pb-10">
+          {selectedSong ? (
+            <SongReaderView
+              song={selectedSong}
+              settings={settings}
+              semitones={transpositions[selectedSong.id] ?? 0}
+              isFavorite={favorites.includes(selectedSong.id)}
+              setlists={setlists}
+              canPropose={canPropose}
+              onBack={() => setSelectedSongId(null)}
+              onChangeTranspose={(next) => {
+                setTranspositions((prev) => {
+                  const updated = {...prev, [selectedSong.id]: next};
+                  saveTranspositions(updated);
+                  return updated;
+                });
+              }}
+              onUpdateSettings={updateSettings}
+              onToggleFavorite={() => toggleFavorite(selectedSong.id)}
+              onAddToSetlist={(setlistId, transpose) =>
+                handleAddToSetlist(setlistId, selectedSong.id, transpose)
+              }
+              onCreateSetlistWithSong={(title, transpose) =>
+                handleCreateSetlistWithSong(title, selectedSong.id, transpose)
+              }
+              onOpenCelebration={() =>
+                setCelebrationState({
+                  title: selectedSong.title,
+                  items: [
+                    {
+                      songId: selectedSong.id,
+                      note: '',
+                      transpose: transpositions[selectedSong.id] ?? 0,
+                    },
+                  ],
+                  initialIndex: 0,
+                })
+              }
+              onOpenProposeEdit={() => {
+                setProposalSeedSong(selectedSong);
+                setSelectedSongId(null);
+                setActiveTab('admin');
+              }}
+            />
+          ) : activeTab === 'home' ? (
+            <HomeView
+              songs={songs}
+              favorites={favorites}
+              recents={recents}
+              setlists={setlists}
+              settings={settings}
+              meta={meta}
+              onSelectSong={(id) => openSong(id)}
+              onNavigate={handleNavigate}
+              onOpenCelebrationSetlist={(sl) =>
+                setCelebrationState({title: sl.title, items: sl.items, initialIndex: 0})
+              }
+            />
+          ) : activeTab === 'repertoire' ? (
+            <RepertoireView
+              key={repertoireSearchSeed}
+              songs={songs}
+              favorites={favorites}
+              settings={settings}
+              initialQuery={repertoireSearchSeed}
+              onSelectSong={(id) => openSong(id)}
+              onToggleFavorite={toggleFavorite}
+            />
+          ) : activeTab === 'setlists' ? (
+            <SetlistsView
+              songs={songs}
+              setlists={setlists}
+              settings={settings}
+              sharedSetlist={sharedSetlist}
+              onDismissSharedSetlist={() => {
+                setSharedSetlist(null);
+                const url = new URL(window.location.href);
+                url.searchParams.delete('scaletta');
+                window.history.replaceState({}, '', url.toString());
+              }}
+              onSaveSharedLocally={handleSaveSharedLocally}
+              onSaveSetlists={updateSetlists}
+              onSelectSong={(id, transpose) => openSong(id, transpose)}
+              onLaunchCelebration={(sl) =>
+                setCelebrationState({title: sl.title, items: sl.items, initialIndex: 0})
+              }
+            />
+          ) : activeTab === 'favorites' ? (
+            <FavoritesView
+              songs={songs}
+              favorites={favorites}
+              settings={settings}
+              onSelectSong={(id) => openSong(id)}
+              onToggleFavorite={toggleFavorite}
+            />
+          ) : activeTab === 'settings' ? (
+            <SettingsView
+              settings={settings}
+              songs={songs}
+              meta={meta}
+              onUpdateSettings={updateSettings}
+              onResetSettings={resetSettings}
+              onOpenAdmin={() => handleNavigate('admin')}
+            />
+          ) : (
+            <AdminDashboard
+              firebaseUser={firebaseUser}
+              profile={userProfile}
+              authLoading={authLoading}
+              songs={songs}
+              meta={meta}
+              initialProposalSong={proposalSeedSong}
+              onClearInitialProposalSong={() => setProposalSeedSong(null)}
+              onOverrideApplied={handleOverrideApplied}
+              onMetaUpdated={setMeta}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom Navigation Bar */}
+      <nav
+        aria-label="Navigazione inferiore"
+        className="lg:hidden no-print fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#101a1d]/95 backdrop-blur-md border-t border-stone-200/80 dark:border-stone-800 pb-safe"
+      >
+        <div className="grid grid-cols-5 h-16 max-w-xl mx-auto">
+          {navItems.map(({id, label, icon: Icon}) => {
+            const active = !selectedSong && activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => handleNavigate(id)}
+                className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium tracking-tight transition-colors cursor-pointer ${
+                  active
+                    ? 'text-teal-800 dark:text-teal-300'
+                    : 'text-stone-500 dark:text-stone-400'
+                }`}
+              >
+                <Icon className="w-[21px] h-[21px]" strokeWidth={active ? 2.25 : 1.75} />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Fullscreen Celebration Mode Overlay */}
+      {celebrationState && (
+        <CelebrationMode
+          title={celebrationState.title}
+          items={celebrationState.items}
+          songs={songs}
+          settings={settings}
+          initialIndex={celebrationState.initialIndex}
+          onClose={() => setCelebrationState(null)}
+        />
+      )}
+    </div>
+  );
+}

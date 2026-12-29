@@ -1,0 +1,363 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'donandreadotti@gmail.com';
+    }
+
+    function userDocExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function userRole(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() &&
+        userDocExists(request.auth.uid) &&
+        userRole(request.auth.uid) == 'admin'
+      );
+    }
+
+    function isCollaborator() {
+      return isAdmin() || (
+        isVerified() &&
+        userDocExists(request.auth.uid) &&
+        userRole(request.auth.uid) in ['collaborator', 'admin']
+      );
+    }
+
+    function allowCollaboratorDirectPublish() {
+      return exists(/databases/$(database)/documents/meta/repertoire) &&
+        get(/databases/$(database)/documents/meta/repertoire).data.allowDirectCollaboratorPublish == true;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidStringList(val, maxItems) {
+      return val is list &&
+        val.size() <= maxItems &&
+        (val.size() == 0 || (val[0] is string && val[0].size() <= 120));
+    }
+
+    function isValidLinesList(val, maxLines) {
+      return val is list &&
+        val.size() <= maxLines &&
+        (val.size() == 0 || (
+          val[0] is map &&
+          val[0].keys().hasAll(['chord', 'lyric']) &&
+          val[0].keys().hasOnly(['chord', 'lyric']) &&
+          val[0].chord is string && val[0].chord.size() <= 300 &&
+          val[0].lyric is string && val[0].lyric.size() <= 2000
+        ));
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.role is string && data.role in ['viewer', 'collaborator', 'admin'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSongOverride(data, songId) {
+      return data.keys().hasAll(['id', 'title', 'authors', 'page', 'lines', 'deleted', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['id', 'title', 'authors', 'page', 'lines', 'deleted', 'category', 'language', 'key', 'translation', 'notes', 'updatedAt', 'updatedBy']) &&
+        data.id is string && data.id == songId && isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        isValidStringList(data.authors, 20) &&
+        data.page is number && data.page >= 0 && data.page <= 9999 &&
+        isValidLinesList(data.lines, 400) &&
+        data.deleted is bool &&
+        isOptionalString(data, 'category', 80) &&
+        isOptionalString(data, 'language', 40) &&
+        isOptionalString(data, 'key', 24) &&
+        isOptionalString(data, 'translation', 12000) &&
+        isOptionalString(data, 'notes', 2000) &&
+        data.updatedAt is timestamp &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy);
+    }
+
+    function isValidProposal(data) {
+      return data.keys().hasAll([
+          'type', 'songId', 'proposedTitle', 'proposedAuthors', 'proposedPage',
+          'proposedLines', 'note', 'status', 'authorUid', 'authorName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'type', 'songId', 'proposedTitle', 'proposedAuthors', 'proposedPage',
+          'proposedLines', 'proposedCategory', 'proposedLanguage', 'note', 'status',
+          'authorUid', 'authorName', 'reviewedBy', 'reviewedAt', 'reviewNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.type is string && data.type in ['new', 'edit', 'error_report'] &&
+        data.songId is string && (data.songId == '' || isValidId(data.songId)) &&
+        data.proposedTitle is string && data.proposedTitle.size() >= 1 && data.proposedTitle.size() <= 200 &&
+        isValidStringList(data.proposedAuthors, 20) &&
+        data.proposedPage is number && data.proposedPage >= 0 && data.proposedPage <= 9999 &&
+        isValidLinesList(data.proposedLines, 400) &&
+        isOptionalString(data, 'proposedCategory', 80) &&
+        isOptionalString(data, 'proposedLanguage', 40) &&
+        data.note is string && data.note.size() <= 2000 &&
+        data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+        data.authorUid is string && isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() <= 120 &&
+        isOptionalString(data, 'reviewedBy', 128) &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        isOptionalString(data, 'reviewNote', 1000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRevision(data) {
+      return data.keys().hasAll(['songId', 'songTitle', 'action', 'actorUid', 'actorName', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['songId', 'songTitle', 'action', 'previousSnapshot', 'newSnapshot', 'actorUid', 'actorName', 'summary', 'createdAt']) &&
+        data.songId is string && isValidId(data.songId) &&
+        data.songTitle is string && data.songTitle.size() >= 1 && data.songTitle.size() <= 200 &&
+        data.action is string && data.action in ['create', 'update', 'delete', 'restore', 'import'] &&
+        (!('previousSnapshot' in data) || data.previousSnapshot == null || data.previousSnapshot is map) &&
+        (!('newSnapshot' in data) || data.newSnapshot == null || data.newSnapshot is map) &&
+        data.actorUid is string && data.actorUid == request.auth.uid && isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() <= 120 &&
+        data.summary is string && data.summary.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSharedSetlist(data) {
+      return data.keys().hasAll(['title', 'notes', 'items', 'createdAt']) &&
+        data.keys().hasOnly(['title', 'notes', 'items', 'createdAt']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.notes is string && data.notes.size() <= 1000 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+        data.items[0] is map &&
+        data.items[0].keys().hasAll(['songId', 'note', 'transpose']) &&
+        data.items[0].keys().hasOnly(['songId', 'note', 'transpose']) &&
+        data.items[0].songId is string && isValidId(data.items[0].songId) &&
+        data.items[0].note is string && data.items[0].note.size() <= 500 &&
+        data.items[0].transpose is number && data.items[0].transpose >= -12 && data.items[0].transpose <= 12 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRepertoireMeta(data) {
+      return data.keys().hasAll(['version', 'versionLabel', 'allowDirectCollaboratorPublish', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['version', 'versionLabel', 'allowDirectCollaboratorPublish', 'updatedAt', 'updatedBy']) &&
+        data.version is number && data.version >= 1 && data.version <= 100000 &&
+        data.versionLabel is string && data.versionLabel.size() >= 1 && data.versionLabel.size() <= 60 &&
+        data.allowDirectCollaboratorPublish is bool &&
+        data.updatedAt is timestamp &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy);
+    }
+
+    // ---------------------------------------------------------
+    // /users/{userId} — PII-Protected Accounts & RBAC
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId) &&
+        isVerified() &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwner(userId) && incoming().email == request.auth.token.email && (
+            incoming().role == 'viewer' ||
+            (isBootstrapAdmin() && incoming().role == 'admin')
+          )) ||
+          isAdmin()
+        );
+
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // /songs/{songId} — Public Read-Only Official Repertoire
+    // ---------------------------------------------------------
+    match /songs/{songId} {
+      allow get: if isValidId(songId);
+      allow list: if true;
+
+      allow create: if isValidId(songId) &&
+        isVerified() &&
+        isValidSongOverride(incoming(), songId) &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (isCollaborator() && allowCollaboratorDirectPublish()));
+
+      allow update: if isValidId(songId) &&
+        isVerified() &&
+        isValidSongOverride(incoming(), songId) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'authors', 'page', 'lines', 'deleted',
+          'category', 'language', 'key', 'translation', 'notes',
+          'updatedAt', 'updatedBy'
+        ]) &&
+        (isAdmin() || (isCollaborator() && allowCollaboratorDirectPublish()));
+
+      allow delete: if isValidId(songId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // /proposals/{proposalId} — Collaborator Proposals
+    // ---------------------------------------------------------
+    match /proposals/{proposalId} {
+      allow get: if isValidId(proposalId) && isVerified() && (
+        resource.data.authorUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.authorUid == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isValidId(proposalId) &&
+        isVerified() &&
+        isValidProposal(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        !('reviewedBy' in incoming()) &&
+        !('reviewedAt' in incoming()) &&
+        !('reviewNote' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isCollaborator();
+
+      allow update: if isValidId(proposalId) &&
+        isVerified() &&
+        isValidProposal(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().reviewedBy == request.auth.uid &&
+            incoming().reviewedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt', 'reviewNote', 'updatedAt'])
+          ) ||
+          (
+            existing().authorUid == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'note', 'proposedTitle', 'proposedAuthors', 'proposedPage',
+              'proposedLines', 'proposedCategory', 'proposedLanguage', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(proposalId) && isVerified() && (
+        isAdmin() ||
+        (existing().authorUid == request.auth.uid && existing().status == 'pending')
+      );
+    }
+
+    // ---------------------------------------------------------
+    // /revisions/{revisionId} — Immutable Revision History
+    // ---------------------------------------------------------
+    match /revisions/{revisionId} {
+      allow get: if isValidId(revisionId) && isCollaborator();
+      allow list: if isCollaborator();
+
+      allow create: if isValidId(revisionId) &&
+        isVerified() &&
+        isValidRevision(incoming()) &&
+        incoming().createdAt == request.time &&
+        (isAdmin() || (isCollaborator() && allowCollaboratorDirectPublish()));
+
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // /shared_setlists/{shareId} — Public Read-Only Share Links
+    // ---------------------------------------------------------
+    match /shared_setlists/{shareId} {
+      allow get: if isValidId(shareId);
+      allow list: if false;
+
+      allow create: if isValidId(shareId) &&
+        isValidSharedSetlist(incoming()) &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isValidId(shareId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // /meta/{docId} — Official Repertoire Version & Policy
+    // ---------------------------------------------------------
+    match /meta/{docId} {
+      allow get: if docId == 'repertoire';
+      allow list: if false;
+
+      allow create: if docId == 'repertoire' &&
+        isVerified() &&
+        isValidRepertoireMeta(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if docId == 'repertoire' &&
+        isVerified() &&
+        isValidRepertoireMeta(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'version', 'versionLabel', 'allowDirectCollaboratorPublish', 'updatedAt', 'updatedBy'
+        ]) &&
+        isAdmin();
+
+      allow delete: if false;
+    }
+  }
+}

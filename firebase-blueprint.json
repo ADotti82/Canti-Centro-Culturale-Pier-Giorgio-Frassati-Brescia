@@ -1,0 +1,132 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and server-enforced RBAC role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["viewer", "collaborator", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "SongOverride": {
+      "title": "SongOverride",
+      "description": "Official song addition, edit, or soft deletion layered on top of the bundled 253-song repertoire.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "authors": { "type": "array", "description": "List of author names" },
+        "page": { "type": "number" },
+        "lines": { "type": "array", "description": "Ordered array of { chord, lyric } line objects" },
+        "deleted": { "type": "boolean" },
+        "category": { "type": "string", "maxLength": 80 },
+        "language": { "type": "string", "maxLength": 40 },
+        "key": { "type": "string", "maxLength": 24 },
+        "translation": { "type": "string", "maxLength": 12000 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["id", "title", "authors", "page", "lines", "deleted", "updatedAt", "updatedBy"]
+    },
+    "Proposal": {
+      "title": "Proposal",
+      "description": "Collaborator proposal for a new song, edit to an existing song, or error report.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["new", "edit", "error_report"] },
+        "songId": { "type": "string", "maxLength": 128 },
+        "proposedTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "proposedAuthors": { "type": "array" },
+        "proposedPage": { "type": "number" },
+        "proposedLines": { "type": "array" },
+        "proposedCategory": { "type": "string", "maxLength": 80 },
+        "proposedLanguage": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewNote": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "songId", "proposedTitle", "proposedAuthors", "proposedPage", "proposedLines", "note", "status", "authorUid", "authorName", "createdAt", "updatedAt"]
+    },
+    "Revision": {
+      "title": "Revision",
+      "description": "Immutable revision history snapshot enabling rollback of official song changes.",
+      "type": "object",
+      "properties": {
+        "songId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "songTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "action": { "type": "string", "enum": ["create", "update", "delete", "restore", "import"] },
+        "previousSnapshot": { "type": "object" },
+        "newSnapshot": { "type": "object" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["songId", "songTitle", "action", "actorUid", "actorName", "summary", "createdAt"]
+    },
+    "SharedSetlist": {
+      "title": "SharedSetlist",
+      "description": "Publicly readable, PII-free snapshot of a setlist shared via short link.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "items": { "type": "array", "description": "Up to 50 song entries { songId, note, transpose }" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "notes", "items", "createdAt"]
+    },
+    "RepertoireMeta": {
+      "title": "RepertoireMeta",
+      "description": "Official repertoire version metadata and collaborator publishing policy.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "number" },
+        "versionLabel": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "allowDirectCollaboratorPublish": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["version", "versionLabel", "allowDirectCollaboratorPublish", "updatedAt", "updatedBy"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User accounts and server-enforced roles (viewer, collaborator, admin)."
+    },
+    "/songs/{songId}": {
+      "schema": { "$ref": "#/entities/SongOverride" },
+      "description": "Official song additions, edits, and soft deletions merged over the base repertoire."
+    },
+    "/proposals/{proposalId}": {
+      "schema": { "$ref": "#/entities/Proposal" },
+      "description": "Collaborator proposals and error reports awaiting admin approval."
+    },
+    "/revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/Revision" },
+      "description": "Immutable revision log for auditing and rolling back official repertoire edits."
+    },
+    "/shared_setlists/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedSetlist" },
+      "description": "Public read-only shared setlists accessed by direct share ID without login."
+    },
+    "/meta/{docId}": {
+      "schema": { "$ref": "#/entities/RepertoireMeta" },
+      "description": "Global repertoire version and publishing configuration (docId = repertoire)."
+    }
+  }
+}
