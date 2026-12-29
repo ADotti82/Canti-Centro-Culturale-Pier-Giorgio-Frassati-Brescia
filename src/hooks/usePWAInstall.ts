@@ -1,59 +1,98 @@
 import {useCallback, useEffect, useState} from 'react';
 
-interface BeforeInstallPromptEvent extends Event {
+export interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
   readonly userChoice: Promise<{outcome: 'accepted' | 'dismissed'; platform: string}>;
   prompt(): Promise<void>;
 }
 
-export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return (
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as Navigator & {standalone?: boolean}).standalone === true
-    );
+// Module-level store so beforeinstallprompt is captured immediately at app boot
+// and remains available when navigating to Impostazioni or any other view.
+let sharedDeferredPrompt: BeforeInstallPromptEvent | null = null;
+let sharedIsInstalled =
+  typeof window !== 'undefined' &&
+  (window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as Navigator & {standalone?: boolean}).standalone === true);
+
+const listeners = new Set<() => void>();
+let initialized = false;
+
+function notifyAll() {
+  listeners.forEach((fn) => fn());
+}
+
+function initPWAListeners() {
+  if (initialized || typeof window === 'undefined') return;
+  initialized = true;
+
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault();
+    sharedDeferredPrompt = e as BeforeInstallPromptEvent;
+    notifyAll();
   });
 
-  const isIOS =
-    typeof navigator !== 'undefined' &&
-    /iPad|iPhone|iPod/.test(navigator.userAgent) &&
-    !(window as unknown as {MSStream?: unknown}).MSStream;
+  window.addEventListener('appinstalled', () => {
+    sharedIsInstalled = true;
+    sharedDeferredPrompt = null;
+    notifyAll();
+  });
+
+  const standaloneMedia = window.matchMedia('(display-mode: standalone)');
+  standaloneMedia.addEventListener?.('change', (e) => {
+    if (e.matches) {
+      sharedIsInstalled = true;
+      sharedDeferredPrompt = null;
+      notifyAll();
+    }
+  });
+}
+
+// Start capturing immediately upon module import
+initPWAListeners();
+
+export function usePWAInstall() {
+  const [, setTick] = useState(0);
 
   useEffect(() => {
-    const onBeforeInstall = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-    const onAppInstalled = () => {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', onBeforeInstall);
-    window.addEventListener('appinstalled', onAppInstalled);
+    initPWAListeners();
+    const update = () => setTick((t) => t + 1);
+    listeners.add(update);
     return () => {
-      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
-      window.removeEventListener('appinstalled', onAppInstalled);
+      listeners.delete(update);
     };
   }, []);
 
+  const isIOS =
+    typeof navigator !== 'undefined' &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
+    !(window as unknown as {MSStream?: unknown}).MSStream;
+
+  const isAndroid =
+    typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+
+  const isInIframe =
+    typeof window !== 'undefined' && window.self !== window.top;
+
   const promptInstall = useCallback(async (): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
-    if (!deferredPrompt) return 'unavailable';
-    await deferredPrompt.prompt();
-    const {outcome} = await deferredPrompt.userChoice;
+    if (!sharedDeferredPrompt) return 'unavailable';
+    const promptEvent = sharedDeferredPrompt;
+    await promptEvent.prompt();
+    const {outcome} = await promptEvent.userChoice;
     if (outcome === 'accepted') {
-      setIsInstalled(true);
+      sharedIsInstalled = true;
     }
-    setDeferredPrompt(null);
+    sharedDeferredPrompt = null;
+    notifyAll();
     return outcome;
-  }, [deferredPrompt]);
+  }, []);
 
   return {
-    canPrompt: Boolean(deferredPrompt) && !isInstalled,
-    isInstalled,
+    canPrompt: Boolean(sharedDeferredPrompt) && !sharedIsInstalled,
+    isInstalled: sharedIsInstalled,
     isIOS,
+    isAndroid,
+    isInIframe,
     promptInstall,
   };
 }

@@ -108,6 +108,9 @@ export function SettingsView({
         </button>
       </div>
 
+      {/* Prominent Mobile App Installation Section */}
+      <PWAInstallButton variant="settings" />
+
       {/* Appearance & Typography */}
       <section className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-5 sm:p-6 space-y-5">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
@@ -276,9 +279,6 @@ export function SettingsView({
           />
         </div>
       </section>
-
-      {/* Install PWA */}
-      <PWAInstallButton variant="card" />
 
       {/* Collaborators & Admin */}
       <button
