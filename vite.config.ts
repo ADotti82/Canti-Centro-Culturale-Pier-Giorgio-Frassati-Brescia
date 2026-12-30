@@ -60,7 +60,7 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
-          navigateFallbackDenylist: [/^\/__\//],
+          navigateFallbackDenylist: [/^\/__\//, /^\/api\//],
           runtimeCaching: [
             {
               urlPattern: /\/data\/canti_puliti\.json$/i,

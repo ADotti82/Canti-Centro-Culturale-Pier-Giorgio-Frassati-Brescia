@@ -1,6 +1,8 @@
 import {
   browserPopupRedirectResolver,
+  getRedirectResult,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -44,6 +46,16 @@ import type {
   UserRole,
 } from './types';
 
+const AUTH_REDIRECT_FLAG_KEY = 'ilpopolocanta_auth_redirect_pending';
+const AUTH_REDIRECT_MAX_AGE_MS = 10 * 60 * 1000;
+
+export interface FormattedAuthError {
+  message: string;
+  code: string;
+  detail: string;
+  suggestRedirect: boolean;
+}
+
 function makeRandomId(prefix = ''): string {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
   let out = '';
@@ -76,57 +88,306 @@ export function isRunningInIframe(): boolean {
   }
 }
 
-export function formatGoogleAuthError(error: unknown): string {
+export function isStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: window-controls-overlay)').matches ||
+      (window.navigator as {standalone?: boolean}).standalone === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getAuthEnvironmentLabel(): string {
+  if (isRunningInIframe()) return 'Finestra incorporata';
+  if (isStandalonePwa()) return 'PWA installata';
+  return 'Scheda browser';
+}
+
+export function hasPendingGoogleRedirect(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.sessionStorage.getItem(AUTH_REDIRECT_FLAG_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts) || Date.now() - ts > AUTH_REDIRECT_MAX_AGE_MS) {
+      window.sessionStorage.removeItem(AUTH_REDIRECT_FLAG_KEY);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function markPendingGoogleRedirect(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(AUTH_REDIRECT_FLAG_KEY, String(Date.now()));
+  } catch {
+    // Ignore restricted sessionStorage
+  }
+}
+
+function clearPendingGoogleRedirect(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(AUTH_REDIRECT_FLAG_KEY);
+  } catch {
+    // Ignore restricted sessionStorage
+  }
+}
+
+export function formatGoogleAuthErrorDetails(error: unknown): FormattedAuthError {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as {code?: unknown}).code || '')
       : '';
-  const message = error instanceof Error ? error.message : String(error || '');
-  const lower = message.toLowerCase();
+  const rawMessage = error instanceof Error ? error.message : String(error || '');
+  const lower = rawMessage.toLowerCase();
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  const inIframe = isRunningInIframe();
+  const standalone = isStandalonePwa();
+  const envLabel = getAuthEnvironmentLabel();
+  const detail = `${code || 'errore-non-classificato'} · ${envLabel}${host ? ` · ${host}` : ''}`;
+
+  let message: string;
+  let suggestRedirect = false;
 
   switch (code) {
     case 'auth/popup-closed-by-user':
-      return 'Hai chiuso la finestra di accesso Google prima di completare il login. Riprova quando sei pronto.';
+      message = standalone
+        ? 'La finestra popup di Google si è chiusa prima di completare l’accesso (succede spesso nelle app installate su PC). Usa «Accedi nella stessa scheda» qui sotto.'
+        : 'Hai chiuso la finestra di accesso Google prima di completare il login. Riprova oppure usa «Accedi nella stessa scheda».';
+      suggestRedirect = !inIframe;
+      break;
     case 'auth/cancelled-popup-request':
-      return 'È già aperta una finestra di accesso Google. Completa quella oppure riprova tra qualche secondo.';
+      message =
+        'Un’altra richiesta di accesso Google ha interrotto il popup. Riprova tra un istante oppure usa «Accedi nella stessa scheda».';
+      suggestRedirect = !inIframe;
+      break;
     case 'auth/popup-blocked':
-      return 'Il browser ha bloccato la finestra popup di Google. Consenti i popup per questo sito oppure tocca «Apri in una nuova scheda» qui sotto.';
+      message =
+        'Il browser o l’app installata ha bloccato la finestra popup di Google. Usa «Accedi nella stessa scheda (senza popup)» qui sotto.';
+      suggestRedirect = !inIframe;
+      break;
     case 'auth/unauthorized-domain':
-      return `Il dominio «${typeof window !== 'undefined' ? window.location.hostname : ''}» non è autorizzato per l’accesso Google in Firebase. Apri l’app dall’indirizzo ufficiale oppure autorizza questo dominio nella console Firebase.`;
+      message = `Il dominio «${host}» non è autorizzato per l’accesso Google in Firebase. Autorizza questo dominio nella console Firebase (Authentication → Settings → Authorized domains) oppure apri l’app dall’indirizzo autorizzato.`;
+      suggestRedirect = false;
+      break;
     case 'auth/operation-not-supported-in-this-environment':
-      return 'Questo browser o riquadro incorporato blocca il popup di accesso Google. Tocca «Apri in una nuova scheda» qui sotto e riprova da lì.';
+      message =
+        'Questo ambiente non supporta il popup di accesso Google. Usa «Accedi nella stessa scheda» oppure apri l’Area Collaboratori in una normale scheda del browser.';
+      suggestRedirect = !inIframe;
+      break;
+    case 'auth/web-storage-unsupported':
+      message =
+        'I cookie o lo storage locale del browser risultano bloccati. Abilita i cookie per questo sito oppure apri l’Area Collaboratori in una scheda normale di Chrome/Edge.';
+      suggestRedirect = false;
+      break;
     case 'auth/network-request-failed':
-      return 'Connessione Internet assente o instabile. Verifica la rete e riprova.';
+      message = 'Connessione Internet assente o instabile. Verifica la rete e riprova.';
+      suggestRedirect = false;
+      break;
     case 'auth/internal-error':
     case 'auth/bad-request':
-      return 'Il browser non è riuscito a completare lo stato della finestra di accesso Google. Tocca «Apri in una nuova scheda» qui sotto e accedi da una scheda normale.';
+      message = standalone
+        ? 'La finestra popup non è riuscita a comunicare con l’app installata su PC. Usa «Accedi nella stessa scheda (senza popup)» qui sotto.'
+        : 'Il browser non è riuscito a completare lo stato della finestra di accesso Google. Prova «Accedi nella stessa scheda» oppure apri l’app in una nuova scheda normale.';
+      suggestRedirect = !inIframe;
+      break;
+    case 'auth/missing-initial-state':
+      message =
+        'Il browser ha bloccato lo stato di sessione durante il rientro da Google (protezione cookie di terze parti). Apri l’Area Collaboratori in una scheda normale di Chrome/Edge e riprova.';
+      suggestRedirect = false;
+      break;
+    case 'auth/redirect-cancelled-by-user':
+      message =
+        'L’accesso Google nella stessa scheda è stato annullato prima del completamento. Riprova quando sei pronto.';
+      suggestRedirect = !inIframe;
+      break;
+    case 'auth/redirect-operation-pending':
+      message =
+        'È già in corso un accesso Google. Attendi qualche secondo o ricarica la pagina.';
+      suggestRedirect = false;
+      break;
+    case 'auth/operation-not-allowed':
+      message =
+        'L’accesso con Google non risulta abilitato in Firebase Authentication per questo progetto.';
+      suggestRedirect = false;
+      break;
+    case 'auth/app-not-authorized':
+    case 'auth/invalid-api-key':
+      message = 'Configurazione Firebase non autorizzata per questo indirizzo.';
+      suggestRedirect = false;
+      break;
+    case 'auth/user-disabled':
+      message = 'Questo account Google è stato disabilitato nella console Firebase.';
+      suggestRedirect = false;
+      break;
+    case 'auth/timeout':
+      message = 'Tempo scaduto durante il collegamento con Google. Riprova tra qualche secondo.';
+      suggestRedirect = !inIframe;
+      break;
     default:
       if (lower.includes('invalid') || lower.includes('missing initial state')) {
-        return 'La finestra di accesso Google ha restituito uno stato non valido (succede spesso dentro finestre incorporate o se i cookie/storage sono bloccati). Apri l’Area Collaboratori in una nuova scheda del browser e riprova.';
+        message =
+          'La finestra di accesso Google ha restituito uno stato non valido (succede spesso in PWA su PC o con blocco cookie di terze parti). Prova «Accedi nella stessa scheda» oppure apri il link in una scheda normale del browser.';
+        suggestRedirect = !inIframe;
+      } else if (standalone) {
+        message =
+          'Il popup di accesso Google non è andato a buon fine nell’app installata su PC. Prova «Accedi nella stessa scheda (senza popup)» oppure apri l’Area Collaboratori nel browser normale.';
+        suggestRedirect = !inIframe;
+      } else {
+        message =
+          'Accesso con Google non riuscito. Prova «Accedi nella stessa scheda (senza popup)» oppure apri il link in una normale scheda di Chrome, Edge o Safari.';
+        suggestRedirect = !inIframe;
       }
-      return 'Accesso con Google non riuscito. Se stai usando una finestra incorporata o un browser interno (es. WhatsApp), apri il link in Chrome o Safari e riprova.';
+      break;
+  }
+
+  return {
+    message,
+    code: code || 'unknown',
+    detail,
+    suggestRedirect,
+  };
+}
+
+export function formatGoogleAuthError(error: unknown): string {
+  return formatGoogleAuthErrorDetails(error).message;
+}
+
+const NON_FALLBACK_AUTH_CODES = new Set([
+  'auth/unauthorized-domain',
+  'auth/network-request-failed',
+  'auth/operation-not-allowed',
+  'auth/app-not-authorized',
+  'auth/invalid-api-key',
+  'auth/user-disabled',
+  'auth/web-storage-unsupported',
+]);
+
+const ALWAYS_FALLBACK_POPUP_CODES = new Set([
+  'auth/popup-blocked',
+  'auth/operation-not-supported-in-this-environment',
+  'auth/internal-error',
+  'auth/bad-request',
+]);
+
+export async function signInWithGoogleRedirect(): Promise<void> {
+  if (typeof window !== 'undefined') {
+    try {
+      window.history.replaceState({}, '', getCollaboratorAreaUrl());
+    } catch {
+      // Ignore history restrictions
+    }
+  }
+  markPendingGoogleRedirect();
+  try {
+    await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+  } catch (err) {
+    clearPendingGoogleRedirect();
+    throw err;
   }
 }
 
-let inFlightGoogleSignIn: Promise<User> | null = null;
+export interface GoogleSignInOutcome {
+  user: User | null;
+  redirected: boolean;
+}
 
-export async function signInWithGoogle(): Promise<User> {
+let inFlightGoogleSignIn: Promise<GoogleSignInOutcome> | null = null;
+
+export async function signInWithGoogle(): Promise<GoogleSignInOutcome> {
   if (inFlightGoogleSignIn) {
     return inFlightGoogleSignIn;
   }
-  inFlightGoogleSignIn = signInWithPopup(
-    auth,
-    googleProvider,
-    browserPopupRedirectResolver,
-  )
-    .then((result) => result.user)
-    .finally(() => {
-      inFlightGoogleSignIn = null;
-    });
+  const startedAt = Date.now();
+  inFlightGoogleSignIn = (async () => {
+    try {
+      const result = await signInWithPopup(
+        auth,
+        googleProvider,
+        browserPopupRedirectResolver,
+      );
+      clearPendingGoogleRedirect();
+      return {user: result.user, redirected: false};
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as {code?: unknown}).code || '')
+          : '';
+      const elapsedMs = Date.now() - startedAt;
+      const inIframe = isRunningInIframe();
+      const standalone = isStandalonePwa();
+
+      const shouldAutoFallbackToRedirect =
+        !inIframe &&
+        !NON_FALLBACK_AUTH_CODES.has(code) &&
+        (ALWAYS_FALLBACK_POPUP_CODES.has(code) ||
+          (standalone &&
+            (code === 'auth/cancelled-popup-request' ||
+              (code === 'auth/popup-closed-by-user' && elapsedMs < 2200) ||
+              !code)));
+
+      if (shouldAutoFallbackToRedirect) {
+        await signInWithGoogleRedirect();
+        return {user: null, redirected: true};
+      }
+      throw err;
+    }
+  })().finally(() => {
+    inFlightGoogleSignIn = null;
+  });
   return inFlightGoogleSignIn;
 }
 
+export interface RedirectSignInResolution {
+  user: User | null;
+  error: FormattedAuthError | null;
+  wasPendingRedirect: boolean;
+}
+
+export async function completeGoogleRedirectSignIn(): Promise<RedirectSignInResolution> {
+  const wasPendingRedirect = hasPendingGoogleRedirect();
+  try {
+    const result = await getRedirectResult(auth, browserPopupRedirectResolver);
+    clearPendingGoogleRedirect();
+    if (result?.user) {
+      return {user: result.user, error: null, wasPendingRedirect};
+    }
+    if (wasPendingRedirect && !auth.currentUser) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      const envLabel = getAuthEnvironmentLabel();
+      return {
+        user: null,
+        wasPendingRedirect: true,
+        error: {
+          code: 'auth/redirect-no-session',
+          detail: `auth/redirect-no-session · ${envLabel}${host ? ` · ${host}` : ''}`,
+          suggestRedirect: false,
+          message:
+            'Sei rientrato da Google ma il browser non ha mantenuto la sessione (accade spesso nelle PWA o nei browser con blocco dei cookie di terze parti). Apri l’Area Collaboratori in una normale scheda di Chrome o Edge con il link qui sotto.',
+        },
+      };
+    }
+    return {user: auth.currentUser, error: null, wasPendingRedirect};
+  } catch (err) {
+    clearPendingGoogleRedirect();
+    return {
+      user: null,
+      error: formatGoogleAuthErrorDetails(err),
+      wasPendingRedirect,
+    };
+  }
+}
+
 export async function signOutAccount(): Promise<void> {
+  clearPendingGoogleRedirect();
   await signOut(auth);
 }
 

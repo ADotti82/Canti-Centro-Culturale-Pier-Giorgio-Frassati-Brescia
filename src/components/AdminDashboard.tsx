@@ -29,17 +29,20 @@ import {
   fetchAllUsers,
   fetchProposals,
   fetchRevisions,
-  formatGoogleAuthError,
+  formatGoogleAuthErrorDetails,
   getCollaboratorAreaUrl,
   isRunningInIframe,
+  isStandalonePwa,
   publishRepertoireVersion,
   reviewProposal,
   saveOfficialSong,
   signInWithGoogle,
+  signInWithGoogleRedirect,
   signOutAccount,
   softDeleteOfficialSong,
   submitProposal,
   updateUserRole,
+  type FormattedAuthError,
 } from '../lib/cloudService';
 import {normalizeSongCategories} from '../lib/categories';
 import {
@@ -68,6 +71,11 @@ interface Props {
   firebaseUser: User | null;
   profile: UserProfile | null;
   authLoading: boolean;
+  redirectResolving?: boolean;
+  initialAuthError?: FormattedAuthError | null;
+  onClearInitialAuthError?: () => void;
+  profileError?: string | null;
+  onRetryProfile?: () => Promise<void>;
   songs: EnrichedSong[];
   meta: RepertoireMeta;
   initialProposalSong: EnrichedSong | null;
@@ -82,6 +90,11 @@ export function AdminDashboard({
   firebaseUser,
   profile,
   authLoading,
+  redirectResolving = false,
+  initialAuthError = null,
+  onClearInitialAuthError,
+  profileError = null,
+  onRetryProfile,
   songs,
   meta,
   initialProposalSong,
@@ -97,12 +110,15 @@ export function AdminDashboard({
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [revisions, setRevisions] = useState<RevisionDoc[]>([]);
   const [loadingData, setLoadingData] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
+  const [signingInMode, setSigningInMode] = useState<'popup' | 'redirect' | null>(null);
+  const [authErrorDetails, setAuthErrorDetails] = useState<FormattedAuthError | null>(null);
+  const [retryingProfile, setRetryingProfile] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const inIframe = useMemo(() => isRunningInIframe(), []);
+  const standalonePwa = useMemo(() => isStandalonePwa(), []);
   const collaboratorUrl = useMemo(() => getCollaboratorAreaUrl(), []);
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
@@ -218,15 +234,45 @@ export function AdminDashboard({
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
 
   const handleSignIn = async () => {
-    if (signingIn) return;
+    if (signingInMode) return;
     setErrorMsg(null);
-    setSigningIn(true);
+    setAuthErrorDetails(null);
+    onClearInitialAuthError?.();
+    setSigningInMode('popup');
     try {
-      await signInWithGoogle();
+      const outcome = await signInWithGoogle();
+      if (outcome.redirected) {
+        setSigningInMode('redirect');
+        return;
+      }
+      setSigningInMode(null);
     } catch (err) {
-      setErrorMsg(formatGoogleAuthError(err));
+      setAuthErrorDetails(formatGoogleAuthErrorDetails(err));
+      setSigningInMode(null);
+    }
+  };
+
+  const handleSignInRedirect = async () => {
+    if (signingInMode) return;
+    setErrorMsg(null);
+    setAuthErrorDetails(null);
+    onClearInitialAuthError?.();
+    setSigningInMode('redirect');
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      setAuthErrorDetails(formatGoogleAuthErrorDetails(err));
+      setSigningInMode(null);
+    }
+  };
+
+  const handleRetryProfileClick = async () => {
+    if (!onRetryProfile || retryingProfile) return;
+    setRetryingProfile(true);
+    try {
+      await onRetryProfile();
     } finally {
-      setSigningIn(false);
+      setRetryingProfile(false);
     }
   };
 
@@ -629,13 +675,75 @@ export function AdminDashboard({
   // -------------------------------------------------------
   if (authLoading) {
     return (
-      <div className="rounded-3xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] p-10 text-center text-sm text-stone-500">
-        Verifica sessione in corso...
+      <div className="max-w-xl mx-auto py-6">
+        <div className="rounded-3xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] p-10 text-center text-sm text-stone-500 dark:text-stone-400 flex flex-col items-center gap-3">
+          <Loader2 className="w-5 h-5 animate-spin text-teal-700 dark:text-teal-400" />
+          <span>
+            {redirectResolving
+              ? 'Completamento accesso Google in corso…'
+              : 'Verifica sessione in corso…'}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (firebaseUser && !profile) {
+    return (
+      <div className="max-w-xl mx-auto py-6">
+        <div className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-6 sm:p-8 space-y-5">
+          <div className="space-y-1">
+            <p className="text-xs font-semibold uppercase tracking-wider text-teal-800 dark:text-teal-400">
+              Account Google connesso
+            </p>
+            <h1 className="font-display text-2xl font-semibold text-stone-900 dark:text-stone-50">
+              {firebaseUser.displayName || firebaseUser.email}
+            </h1>
+            {firebaseUser.email && (
+              <p className="text-sm text-stone-500 dark:text-stone-400">{firebaseUser.email}</p>
+            )}
+          </div>
+
+          <div
+            role="alert"
+            className="rounded-2xl border border-amber-200/90 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 p-4 text-xs text-amber-950 dark:text-amber-200 leading-relaxed"
+          >
+            {profileError ||
+              'Accesso Google effettuato, ma il caricamento del profilo collaboratore non è andato a buon fine. Riprova tra qualche secondo.'}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onRetryProfile && (
+              <button
+                type="button"
+                disabled={retryingProfile}
+                onClick={() => void handleRetryProfileClick()}
+                className="min-h-[44px] px-5 rounded-xl bg-teal-800 hover:bg-teal-900 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-65"
+              >
+                {retryingProfile ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <RotateCcw className="w-4 h-4" />
+                )}
+                {retryingProfile ? 'Caricamento…' : 'Riprova caricamento profilo'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void signOutAccount()}
+              className="min-h-[44px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Disconnetti
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
 
   if (!firebaseUser || !profile) {
+    const activeAuthError = authErrorDetails || initialAuthError;
     return (
       <div className="max-w-xl mx-auto py-6 space-y-4">
         <div className="rounded-3xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#131e21] p-6 sm:p-8 space-y-5 text-center">
@@ -662,25 +770,47 @@ export function AdminDashboard({
             </div>
           )}
 
-          {errorMsg && (
-            <div
-              role="alert"
-              className="text-xs text-left text-red-800 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200/80 dark:border-red-900/60 rounded-2xl p-3.5 leading-relaxed space-y-2"
-            >
-              <p>{errorMsg}</p>
-              <a
-                href={collaboratorUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 font-semibold text-red-900 dark:text-red-200 underline underline-offset-2"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Apri l’Area Collaboratori in una nuova scheda
-              </a>
+          {!inIframe && standalonePwa && (
+            <div className="rounded-2xl border border-teal-200/80 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/25 p-3.5 text-left text-xs text-teal-950 dark:text-teal-200 leading-relaxed">
+              <strong>App installata (PWA):</strong> se la finestra popup di Google si chiude da sola su PC, l’app passerà automaticamente all’accesso nella stessa scheda, oppure puoi usare subito il pulsante <em>Accedi nella stessa scheda</em> qui sotto.
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 pt-1">
+          {activeAuthError && (
+            <div
+              role="alert"
+              className="text-xs text-left text-red-800 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200/80 dark:border-red-900/60 rounded-2xl p-4 leading-relaxed space-y-2.5"
+            >
+              <p>{activeAuthError.message}</p>
+              <p className="font-mono text-[11px] text-red-900/80 dark:text-red-300/85 bg-red-100/70 dark:bg-red-950/50 rounded-lg px-2.5 py-1.5 break-all">
+                Dettaglio tecnico: {activeAuthError.detail}
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                {!inIframe && activeAuthError.suggestRedirect && (
+                  <button
+                    type="button"
+                    disabled={Boolean(signingInMode)}
+                    onClick={() => void handleSignInRedirect()}
+                    className="inline-flex items-center gap-1.5 font-semibold text-red-900 dark:text-red-200 underline underline-offset-2 cursor-pointer disabled:opacity-60"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    Prova accesso nella stessa scheda
+                  </button>
+                )}
+                <a
+                  href={collaboratorUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-semibold text-red-900 dark:text-red-200 underline underline-offset-2"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Apri l’Area Collaboratori nel browser
+                </a>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-col items-stretch justify-center gap-2.5 pt-1 max-w-sm mx-auto">
             {inIframe && (
               <a
                 href={collaboratorUrl}
@@ -694,21 +824,43 @@ export function AdminDashboard({
             )}
             <button
               type="button"
-              disabled={signingIn}
-              onClick={handleSignIn}
+              disabled={Boolean(signingInMode)}
+              onClick={() => void handleSignIn()}
               className={`min-h-[48px] px-6 rounded-xl font-medium text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-65 ${
                 inIframe
                   ? 'border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-800 dark:text-stone-100'
                   : 'bg-teal-800 hover:bg-teal-900 dark:bg-teal-600 dark:hover:bg-teal-500 text-white'
               }`}
             >
-              {signingIn ? (
+              {signingInMode === 'popup' ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <LogIn className="w-4 h-4" />
               )}
-              {signingIn ? 'Accesso in corso…' : 'Accedi con Google'}
+              {signingInMode === 'popup'
+                ? 'Accesso in corso…'
+                : signingInMode === 'redirect'
+                  ? 'Reindirizzamento a Google…'
+                  : 'Accedi con Google'}
             </button>
+
+            {!inIframe && (
+              <button
+                type="button"
+                disabled={Boolean(signingInMode)}
+                onClick={() => void handleSignInRedirect()}
+                className="min-h-[44px] px-5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-800 dark:text-stone-100 font-medium text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-65"
+              >
+                {signingInMode === 'redirect' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <LogIn className="w-3.5 h-3.5" />
+                )}
+                {signingInMode === 'redirect'
+                  ? 'Apertura pagina Google…'
+                  : 'Accedi nella stessa scheda (senza popup)'}
+              </button>
+            )}
           </div>
         </div>
 

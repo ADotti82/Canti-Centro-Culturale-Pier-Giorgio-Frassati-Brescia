@@ -22,10 +22,13 @@ import {SongReaderView} from './components/SongReaderView';
 import {TunerView} from './components/TunerView';
 import {auth} from './firebase';
 import {
+  completeGoogleRedirectSignIn,
   ensureUserProfile,
   fetchRepertoireMeta,
   fetchSharedSetlist,
   fetchSongOverrides,
+  hasPendingGoogleRedirect,
+  type FormattedAuthError,
 } from './lib/cloudService';
 import {BASE_REPERTOIRE, buildMergedRepertoire} from './lib/songData';
 import {
@@ -60,7 +63,12 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const area = (params.get('area') || '').toLowerCase();
-      if (area === 'collaboratori' || area === 'admin' || params.get('collaboratori') === '1') {
+      if (
+        area === 'collaboratori' ||
+        area === 'admin' ||
+        params.get('collaboratori') === '1' ||
+        hasPendingGoogleRedirect()
+      ) {
         return 'admin';
       }
     }
@@ -88,6 +96,9 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [redirectResolving, setRedirectResolving] = useState(() => hasPendingGoogleRedirect());
+  const [authError, setAuthError] = useState<FormattedAuthError | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [proposalSeedSong, setProposalSeedSong] = useState<EnrichedSong | null>(null);
 
   // Shared Setlist (?scaletta=<id>)
@@ -156,23 +167,65 @@ export default function App() {
     };
   }, []);
 
-  // Auth listener
+  const loadProfileForUser = useCallback(async (user: User) => {
+    setProfileError(null);
+    try {
+      const prof = await ensureUserProfile(user);
+      setUserProfile(prof);
+    } catch {
+      setUserProfile(null);
+      setProfileError(
+        'Accesso Google completato, ma non è stato possibile caricare il profilo dal server. Controlla la connessione e premi Riprova.',
+      );
+    }
+  }, []);
+
+  // Auth listener + Google redirect completion on startup
   useEffect(() => {
-    return onAuthStateChanged(auth, async (user) => {
+    let active = true;
+
+    void completeGoogleRedirectSignIn().then(async (res) => {
+      if (!active) return;
+      if (res.wasPendingRedirect) {
+        setActiveTab('admin');
+      }
+      if (res.error) {
+        setAuthError(res.error);
+      } else if (res.user) {
+        setAuthError(null);
+        setFirebaseUser(res.user);
+        await loadProfileForUser(res.user);
+      }
+      if (active) {
+        setRedirectResolving(false);
+      }
+    });
+
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
       setFirebaseUser(user);
       if (user) {
-        try {
-          const prof = await ensureUserProfile(user);
-          setUserProfile(prof);
-        } catch {
-          setUserProfile(null);
-        }
+        setAuthError(null);
+        await loadProfileForUser(user);
       } else {
         setUserProfile(null);
+        setProfileError(null);
       }
-      setAuthLoading(false);
+      if (active) {
+        setAuthLoading(false);
+      }
     });
-  }, []);
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [loadProfileForUser]);
+
+  const handleRetryProfile = useCallback(async () => {
+    if (!firebaseUser) return;
+    await loadProfileForUser(firebaseUser);
+  }, [firebaseUser, loadProfileForUser]);
 
   // State updaters with immediate localStorage persistence
   const updateSettings = useCallback((patch: Partial<DisplaySettings>) => {
@@ -494,7 +547,12 @@ export default function App() {
             <AdminDashboard
               firebaseUser={firebaseUser}
               profile={userProfile}
-              authLoading={authLoading}
+              authLoading={authLoading || redirectResolving}
+              redirectResolving={redirectResolving}
+              initialAuthError={authError}
+              onClearInitialAuthError={() => setAuthError(null)}
+              profileError={profileError}
+              onRetryProfile={handleRetryProfile}
               songs={songs}
               meta={meta}
               initialProposalSong={proposalSeedSong}
