@@ -2,10 +2,12 @@ import {onAuthStateChanged, type User} from 'firebase/auth';
 import {
   AudioWaveform,
   BookOpen,
+  Check,
   Heart,
   Home,
   ListMusic,
   Settings,
+  Share2,
   ShieldCheck,
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useState} from 'react';
@@ -30,6 +32,14 @@ import {
   hasPendingGoogleRedirect,
   type FormattedAuthError,
 } from './lib/cloudService';
+import {
+  buildSongShareUrl,
+  buildTabShareUrl,
+  getTabShareMeta,
+  parseSongLinkFromSearch,
+  parseTabFromSearch,
+  sharePageLink,
+} from './lib/share';
 import {BASE_REPERTOIRE, buildMergedRepertoire} from './lib/songData';
 import {
   DEFAULT_SETTINGS,
@@ -61,28 +71,36 @@ import type {
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
     if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const area = (params.get('area') || '').toLowerCase();
-      if (
-        area === 'collaboratori' ||
-        area === 'admin' ||
-        params.get('collaboratori') === '1' ||
-        hasPendingGoogleRedirect()
-      ) {
-        return 'admin';
-      }
+      const fromUrl = parseTabFromSearch(window.location.search);
+      if (fromUrl) return fromUrl;
+      if (hasPendingGoogleRedirect()) return 'admin';
     }
     return 'home';
   });
-  const [selectedSongId, setSelectedSongId] = useState<string | null>(null);
+  const [selectedSongId, setSelectedSongId] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      return parseSongLinkFromSearch(window.location.search)?.songId ?? null;
+    }
+    return null;
+  });
   const [repertoireSearchSeed, setRepertoireSearchSeed] = useState('');
+  const [pageShareFeedback, setPageShareFeedback] = useState<string | null>(null);
 
   // Persisted local user preferences & personal data
   const [settings, setSettings] = useState<DisplaySettings>(loadSettings);
   const [favorites, setFavorites] = useState<string[]>(loadFavorites);
   const [recents, setRecents] = useState<string[]>(loadRecents);
   const [setlists, setSetlists] = useState<Setlist[]>(loadSetlists);
-  const [transpositions, setTranspositions] = useState<Record<string, number>>(loadTranspositions);
+  const [transpositions, setTranspositions] = useState<Record<string, number>>(() => {
+    const saved = loadTranspositions();
+    if (typeof window !== 'undefined') {
+      const linked = parseSongLinkFromSearch(window.location.search);
+      if (linked && linked.transpose !== undefined) {
+        return {...saved, [linked.songId]: linked.transpose};
+      }
+    }
+    return saved;
+  });
 
   // Cloud repertoire overrides & meta (merged seamlessly over all 253 local songs)
   const [overrides, setOverrides] = useState<Record<string, SongOverride>>(loadCachedOverrides);
@@ -136,6 +154,49 @@ export default function App() {
     media.addEventListener('change', apply);
     return () => media.removeEventListener('change', apply);
   }, [settings.theme]);
+
+  // Keep clean shareable URL in sync with open song or active section
+  const activeSongTranspose = selectedSongId ? transpositions[selectedSongId] ?? 0 : 0;
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const currentParams = new URLSearchParams(window.location.search);
+    // Preserve ?scaletta=<id> while a shared setlist link is active
+    if (currentParams.has('scaletta') && !selectedSongId) return;
+
+    const targetUrl = selectedSongId
+      ? buildSongShareUrl(selectedSongId, activeSongTranspose)
+      : buildTabShareUrl(activeTab);
+
+    if (window.location.href !== targetUrl) {
+      try {
+        window.history.replaceState({}, '', targetUrl);
+      } catch {
+        // Ignore restricted history APIs
+      }
+    }
+  }, [selectedSongId, activeSongTranspose, activeTab]);
+
+  // Support browser back/forward navigation across URL deep links
+  useEffect(() => {
+    const onPopState = () => {
+      const linkedSong = parseSongLinkFromSearch(window.location.search);
+      if (linkedSong) {
+        setSelectedSongId(linkedSong.songId);
+        if (linkedSong.transpose !== undefined) {
+          setTranspositions((prev) => ({
+            ...prev,
+            [linkedSong.songId]: linkedSong.transpose!,
+          }));
+        }
+        return;
+      }
+      setSelectedSongId(null);
+      const tabFromUrl = parseTabFromSearch(window.location.search);
+      setActiveTab(tabFromUrl || 'home');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Background cloud sync (repertoire overrides + meta + shared setlist URL param)
   useEffect(() => {
@@ -335,16 +396,33 @@ export default function App() {
       setRepertoireSearchSeed(initialSearch);
     }
     setActiveTab(tab);
-    if (tab !== 'admin' && typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      if (url.searchParams.has('area') || url.searchParams.has('collaboratori')) {
-        url.searchParams.delete('area');
-        url.searchParams.delete('collaboratori');
-        window.history.replaceState({}, '', url.toString());
-      }
-    }
     window.scrollTo({top: 0, behavior: 'instant'});
   }, []);
+
+  const handleShareCurrentPage = useCallback(async () => {
+    let payload: {title: string; text: string; url: string};
+    if (selectedSong) {
+      const semi = transpositions[selectedSong.id] ?? 0;
+      payload = {
+        title: `${selectedSong.title} — Il popolo canta`,
+        text: `Apri il canto «${selectedSong.title}» su Il popolo canta:`,
+        url: buildSongShareUrl(selectedSong.id, semi),
+      };
+    } else {
+      const tabMeta = getTabShareMeta(activeTab);
+      payload = {
+        title: tabMeta.title,
+        text: tabMeta.text,
+        url: buildTabShareUrl(activeTab),
+      };
+    }
+
+    const outcome = await sharePageLink(payload);
+    if (outcome === 'copied') {
+      setPageShareFeedback('Link copiato negli appunti');
+      setTimeout(() => setPageShareFeedback(null), 2400);
+    }
+  }, [selectedSong, transpositions, activeTab]);
 
   const handleOverrideApplied = useCallback((override: SongOverride) => {
     setOverrides((prev) => {
@@ -427,7 +505,19 @@ export default function App() {
           </div>
         </nav>
 
-        <div className="p-4 border-t border-stone-100 dark:border-stone-800/80">
+        <div className="p-4 border-t border-stone-100 dark:border-stone-800/80 space-y-2">
+          <button
+            type="button"
+            onClick={() => void handleShareCurrentPage()}
+            className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200/90 dark:border-stone-800 bg-stone-50 dark:bg-[#0d1517] hover:bg-stone-100 dark:hover:bg-stone-800/80 text-stone-700 dark:text-stone-200 text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            {pageShareFeedback ? (
+              <Check className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+            ) : (
+              <Share2 className="w-3.5 h-3.5" />
+            )}
+            {pageShareFeedback || 'Condividi questa pagina'}
+          </button>
           <PWAInstallButton variant="compact" />
         </div>
       </aside>
@@ -435,6 +525,35 @@ export default function App() {
       {/* Main Column */}
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
         <OfflineIndicator />
+
+        {/* Compact Mobile/Tablet Top Bar for Main Views (with classic Share action) */}
+        {!selectedSong && (
+          <header className="lg:hidden no-print sticky top-0 z-30 bg-white/95 dark:bg-[#101a1d]/95 backdrop-blur-md border-b border-stone-200/80 dark:border-stone-800 px-4 py-2.5 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => handleNavigate('home')}
+              className="flex items-center gap-2.5 min-w-0 cursor-pointer"
+            >
+              <img src="/icon.svg" alt="" className="w-7 h-7 rounded-lg shrink-0" />
+              <span className="font-display font-semibold text-base text-stone-900 dark:text-stone-50 truncate">
+                Il popolo canta
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleShareCurrentPage()}
+              aria-label="Condividi link di questa pagina"
+              className="min-h-[38px] px-3 rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#131e21] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 text-xs font-medium shrink-0 transition-colors cursor-pointer"
+            >
+              {pageShareFeedback ? (
+                <Check className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5" />
+              )}
+              <span>{pageShareFeedback ? 'Copiato' : 'Condividi'}</span>
+            </button>
+          </header>
+        )}
 
         <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-24 lg:pb-10">
           {selectedSong ? (

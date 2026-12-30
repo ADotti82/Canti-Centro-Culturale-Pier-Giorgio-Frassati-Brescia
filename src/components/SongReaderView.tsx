@@ -10,6 +10,7 @@ import {
   Music,
   Plus,
   RotateCcw,
+  Share2,
   X,
 } from 'lucide-react';
 import {useMemo, useState} from 'react';
@@ -18,6 +19,7 @@ import {
   transposeChordLine,
   transposeKeyLabel,
 } from '../lib/chords';
+import {buildSongShareUrl, sharePageLink} from '../lib/share';
 import {isRefrainLine} from '../lib/songData';
 import type {
   AccidentalPreference,
@@ -117,6 +119,19 @@ export function SongReaderView({
     setTimeout(() => setAddedFeedback(null), 2600);
   };
 
+  const handleShareSong = async () => {
+    const url = buildSongShareUrl(song.id, semitones);
+    const outcome = await sharePageLink({
+      title: `${song.title} — Il popolo canta`,
+      text: `Apri il canto «${song.title}» su Il popolo canta:`,
+      url,
+    });
+    if (outcome === 'copied') {
+      setAddedFeedback('Link del canto copiato negli appunti');
+      setTimeout(() => setAddedFeedback(null), 2600);
+    }
+  };
+
   const metadataParts = [
     settings.showPage ? `Pagina ${song.page}` : null,
     settings.showAuthor && song.authors.length > 0 ? song.authors.join(', ') : null,
@@ -150,6 +165,16 @@ export function SongReaderView({
             }`}
           >
             <Heart className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleShareSong()}
+            aria-label="Condividi link del canto"
+            className="min-h-[44px] min-w-[44px] sm:px-3 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center justify-center gap-1.5 text-xs font-medium transition-colors cursor-pointer"
+          >
+            <Share2 className="w-4 h-4" />
+            <span className="hidden sm:inline">Condividi</span>
           </button>
 
           <button
