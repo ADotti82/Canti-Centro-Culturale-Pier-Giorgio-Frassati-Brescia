@@ -94,6 +94,14 @@ export function saveCachedOverrides(overrides: Record<string, SongOverride>): vo
   safeWrite(KEYS.CLOUD_OVERRIDES, overrides);
 }
 
+export function clearLegacyCachedOverrides(): void {
+  try {
+    localStorage.removeItem(KEYS.CLOUD_OVERRIDES);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export const DEFAULT_TUNER_SETTINGS: TunerSettings = {
   notation: 'it',
   mode: 'guitar',

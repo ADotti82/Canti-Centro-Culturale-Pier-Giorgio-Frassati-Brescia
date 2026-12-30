@@ -1,16 +1,19 @@
 import {onAuthStateChanged, type User} from 'firebase/auth';
 import {
+  AlertTriangle,
   AudioWaveform,
   BookOpen,
   Check,
   Heart,
   Home,
   ListMusic,
+  RotateCcw,
   Settings,
   Share2,
   ShieldCheck,
+  X,
 } from 'lucide-react';
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AdminDashboard} from './components/AdminDashboard';
 import {CelebrationMode} from './components/CelebrationMode';
 import {FavoritesView} from './components/FavoritesView';
@@ -28,10 +31,11 @@ import {
   ensureUserProfile,
   fetchRepertoireMeta,
   fetchSharedSetlist,
-  fetchSongOverrides,
+  fetchSongOverridesWithStatus,
   hasPendingGoogleRedirect,
   type FormattedAuthError,
 } from './lib/cloudService';
+import {loadOverridesFromIndexedDb, saveOverridesToIndexedDb} from './lib/overrideCache';
 import {
   buildSongShareUrl,
   buildTabShareUrl,
@@ -49,7 +53,6 @@ import {
   loadSetlists,
   loadSettings,
   loadTranspositions,
-  saveCachedOverrides,
   saveFavorites,
   saveRecents,
   saveSetlists,
@@ -104,6 +107,9 @@ export default function App() {
 
   // Cloud repertoire overrides & meta (merged seamlessly over all 253 local songs)
   const [overrides, setOverrides] = useState<Record<string, SongOverride>>(loadCachedOverrides);
+  const cloudSyncedRef = useRef(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [retryingCloudSync, setRetryingCloudSync] = useState(false);
   const [meta, setMeta] = useState<RepertoireMeta>({
     version: 1,
     versionLabel: '1.0 — Edizione comunitaria',
@@ -198,18 +204,39 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Background cloud sync (repertoire overrides + meta + shared setlist URL param)
+  const syncCloudRepertoire = useCallback(async () => {
+    const [syncResult, cloudMeta] = await Promise.all([
+      fetchSongOverridesWithStatus(),
+      fetchRepertoireMeta(),
+    ]);
+    if (syncResult.syncedFromCloud) {
+      cloudSyncedRef.current = true;
+      setOverrides(syncResult.overrides);
+      setCloudSyncError(null);
+    } else {
+      // Never downgrade an already populated in-memory repertoire with a failed fetch
+      setOverrides((prev) =>
+        Object.keys(prev).length === 0 && Object.keys(syncResult.overrides).length > 0
+          ? syncResult.overrides
+          : prev,
+      );
+      setCloudSyncError(syncResult.errorMessage);
+    }
+    setMeta(cloudMeta);
+  }, []);
+
+  // Hydrate high-capacity IndexedDB cache + run background paginated cloud sync
   useEffect(() => {
     let active = true;
-    void (async () => {
-      const [cloudOverrides, cloudMeta] = await Promise.all([
-        fetchSongOverrides(),
-        fetchRepertoireMeta(),
-      ]);
-      if (!active) return;
-      setOverrides(cloudOverrides);
-      setMeta(cloudMeta);
-    })();
+
+    void loadOverridesFromIndexedDb().then((cached) => {
+      if (!active || cloudSyncedRef.current) return;
+      if (Object.keys(cached).length > 0) {
+        setOverrides(cached);
+      }
+    });
+
+    void syncCloudRepertoire();
 
     const params = new URLSearchParams(window.location.search);
     const shareId = params.get('scaletta');
@@ -226,7 +253,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [syncCloudRepertoire]);
 
   const loadProfileForUser = useCallback(async (user: User) => {
     setProfileError(null);
@@ -425,21 +452,35 @@ export default function App() {
   }, [selectedSong, transpositions, activeTab]);
 
   const handleOverrideApplied = useCallback((override: SongOverride) => {
+    cloudSyncedRef.current = true;
     setOverrides((prev) => {
       const next = {...prev, [override.id]: override};
-      saveCachedOverrides(next);
+      void saveOverridesToIndexedDb(next);
+      return next;
+    });
+  }, []);
+
+  const handleOverridesBatchApplied = useCallback((batch: SongOverride[]) => {
+    if (batch.length === 0) return;
+    cloudSyncedRef.current = true;
+    setOverrides((prev) => {
+      const next = {...prev};
+      for (const item of batch) {
+        next[item.id] = item;
+      }
+      void saveOverridesToIndexedDb(next);
       return next;
     });
   }, []);
 
   const handleRefreshRepertoire = useCallback(async () => {
-    const [cloudOverrides, cloudMeta] = await Promise.all([
-      fetchSongOverrides(),
-      fetchRepertoireMeta(),
-    ]);
-    setOverrides(cloudOverrides);
-    setMeta(cloudMeta);
-  }, []);
+    setRetryingCloudSync(true);
+    try {
+      await syncCloudRepertoire();
+    } finally {
+      setRetryingCloudSync(false);
+    }
+  }, [syncCloudRepertoire]);
 
   const navItems: {id: AppTab; label: string; mobileLabel: string; icon: typeof Home}[] = [
     {id: 'home', label: 'Home', mobileLabel: 'Home', icon: Home},
@@ -556,6 +597,37 @@ export default function App() {
         )}
 
         <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-24 lg:pb-10">
+          {cloudSyncError && (
+            <div
+              role="alert"
+              className="mb-4 rounded-2xl border border-amber-200/90 dark:border-amber-900/60 bg-amber-50/90 dark:bg-amber-950/35 px-4 py-3 text-xs text-amber-950 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
+                <p className="leading-relaxed">{cloudSyncError}</p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={retryingCloudSync}
+                  onClick={() => void handleRefreshRepertoire()}
+                  className="min-h-[34px] px-3 rounded-lg bg-amber-900/10 dark:bg-amber-400/15 hover:bg-amber-900/15 dark:hover:bg-amber-400/25 font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <RotateCcw className={`w-3.5 h-3.5 ${retryingCloudSync ? 'animate-spin' : ''}`} />
+                  {retryingCloudSync ? 'Aggiornamento…' : 'Riprova'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCloudSyncError(null)}
+                  aria-label="Chiudi avviso sincronizzazione"
+                  className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center hover:bg-amber-900/10 dark:hover:bg-amber-400/15 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {selectedSong ? (
             <SongReaderView
               song={selectedSong}
@@ -677,6 +749,7 @@ export default function App() {
               initialProposalSong={proposalSeedSong}
               onClearInitialProposalSong={() => setProposalSeedSong(null)}
               onOverrideApplied={handleOverrideApplied}
+              onOverridesBatchApplied={handleOverridesBatchApplied}
               onMetaUpdated={setMeta}
             />
           )}

@@ -85,6 +85,7 @@ interface Props {
   initialProposalSong: EnrichedSong | null;
   onClearInitialProposalSong: () => void;
   onOverrideApplied: (override: SongOverride) => void;
+  onOverridesBatchApplied?: (overrides: SongOverride[]) => void;
   onMetaUpdated: (meta: RepertoireMeta) => void;
 }
 
@@ -104,6 +105,7 @@ export function AdminDashboard({
   initialProposalSong,
   onClearInitialProposalSong,
   onOverrideApplied,
+  onOverridesBatchApplied,
   onMetaUpdated,
 }: Props) {
   const isAdmin = profile?.role === 'admin';
@@ -690,6 +692,7 @@ export function AdminDashboard({
     const total = selectedImportItems.length;
     setImportProgress({current: 0, total});
     const completedKeys = new Set<string>();
+    const savedOverridesBatch: SongOverride[] = [];
 
     try {
       const actor = {uid: firebaseUser.uid, name: profile.displayName || profile.email};
@@ -705,10 +708,15 @@ export function AdminDashboard({
             'import',
             `Importazione JSON (${pendingJsonImport.fileName}): ${entry.song.title}`,
           );
-          onOverrideApplied(saved);
+          savedOverridesBatch.push(saved);
           completedKeys.add(entry.key);
           processed++;
           setImportProgress({current: processed, total});
+        }
+        if (onOverridesBatchApplied) {
+          onOverridesBatchApplied(savedOverridesBatch);
+        } else {
+          for (const saved of savedOverridesBatch) onOverrideApplied(saved);
         }
         notify(`Pubblicati o aggiornati ${processed} canti nel repertorio ufficiale.`);
       } else {
@@ -747,6 +755,13 @@ export function AdminDashboard({
       setImportProgress(null);
       await loadDashboardData();
     } catch (err) {
+      if (savedOverridesBatch.length > 0) {
+        if (onOverridesBatchApplied) {
+          onOverridesBatchApplied(savedOverridesBatch);
+        } else {
+          for (const saved of savedOverridesBatch) onOverrideApplied(saved);
+        }
+      }
       if (completedKeys.size > 0 && pendingJsonImport) {
         const remaining = pendingJsonImport.items.filter((entry) => !completedKeys.has(entry.key));
         const remainingCounts = {new: 0, edit: 0, duplicate: 0};

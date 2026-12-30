@@ -10,6 +10,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
@@ -17,8 +18,12 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import {
   auth,
@@ -29,8 +34,8 @@ import {
   OperationType,
 } from '../firebase';
 import {normalizeSongCategories} from './categories';
+import {loadOverridesFromIndexedDb, saveOverridesToIndexedDb} from './overrideCache';
 import {slugifySongId} from './songData';
-import {loadCachedOverrides, saveCachedOverrides} from './storage';
 import type {
   ProposalDoc,
   ProposalType,
@@ -465,21 +470,92 @@ export async function updateUserRole(
   }
 }
 
-export async function fetchSongOverrides(): Promise<Record<string, SongOverride>> {
+export interface SongOverridesSyncResult {
+  overrides: Record<string, SongOverride>;
+  syncedFromCloud: boolean;
+  errorMessage: string | null;
+  isQuotaError: boolean;
+  totalDocs: number;
+}
+
+const SONGS_PAGE_SIZE = 400;
+const SONGS_MAX_PAGES = 25; // Up to 10,000 cloud song documents
+
+export async function fetchSongOverridesWithStatus(): Promise<SongOverridesSyncResult> {
   try {
-    const q = query(collection(db, 'songs'), limit(500));
-    const snap = await getDocs(q);
     const map: Record<string, SongOverride> = {};
-    for (const d of snap.docs) {
-      const data = d.data() as SongOverride;
-      map[d.id] = data;
+    let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+    let totalDocs = 0;
+
+    for (let page = 0; page < SONGS_MAX_PAGES; page++) {
+      const q: Query<DocumentData> = lastDoc
+        ? query(
+            collection(db, 'songs'),
+            orderBy(documentId()),
+            startAfter(lastDoc),
+            limit(SONGS_PAGE_SIZE),
+          )
+        : query(collection(db, 'songs'), orderBy(documentId()), limit(SONGS_PAGE_SIZE));
+
+      const snap = await getDocs(q);
+      for (const d of snap.docs) {
+        const data = d.data() as SongOverride;
+        map[d.id] = {...data, id: data.id || d.id};
+      }
+      totalDocs += snap.docs.length;
+
+      if (snap.docs.length < SONGS_PAGE_SIZE) {
+        break;
+      }
+      lastDoc = snap.docs[snap.docs.length - 1];
     }
-    saveCachedOverrides(map);
-    return map;
-  } catch {
-    // Offline or unreachable: safely return cached overrides
-    return loadCachedOverrides();
+
+    // Persist to IndexedDB only after all pages completed without error
+    await saveOverridesToIndexedDb(map);
+    return {
+      overrides: map,
+      syncedFromCloud: true,
+      errorMessage: null,
+      isQuotaError: false,
+      totalDocs,
+    };
+  } catch (error) {
+    const cached = await loadOverridesFromIndexedDb();
+    const rawMsg = error instanceof Error ? error.message : String(error || '');
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as {code?: unknown}).code || '')
+        : '';
+    const lower = `${code} ${rawMsg}`.toLowerCase();
+    const isQuotaError =
+      lower.includes('quota exceeded') ||
+      lower.includes('resource-exhausted') ||
+      lower.includes('free daily');
+
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+    let errorMessage: string | null = null;
+    if (isQuotaError) {
+      errorMessage =
+        'Quota giornaliera gratuita di Firestore temporaneamente esaurita: stai vedendo la copia salvata sul dispositivo. La quota si azzera automaticamente il giorno successivo.';
+    } else if (!isOffline) {
+      errorMessage =
+        'Sincronizzazione cloud non riuscita: stai vedendo la copia locale salvata sul dispositivo.';
+    }
+
+    return {
+      overrides: cached,
+      syncedFromCloud: false,
+      errorMessage,
+      isQuotaError,
+      totalDocs: Object.keys(cached).length,
+    };
   }
+}
+
+export async function fetchSongOverrides(): Promise<Record<string, SongOverride>> {
+  const result = await fetchSongOverridesWithStatus();
+  return result.overrides;
 }
 
 export async function fetchRepertoireMeta(): Promise<RepertoireMeta> {
