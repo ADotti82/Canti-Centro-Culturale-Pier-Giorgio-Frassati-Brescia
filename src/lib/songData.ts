@@ -405,6 +405,184 @@ export function parseImportedSongsJson(rawText: string): RawSong[] {
   return normalized;
 }
 
+export type ImportEntryKind = 'new' | 'edit' | 'duplicate';
+
+export interface ClassifiedImportEntry {
+  key: string;
+  song: RawSong;
+  existing: EnrichedSong | null;
+  kind: ImportEntryKind;
+  matchReason?: string;
+}
+
+export interface ClassifiedImportResult {
+  items: ClassifiedImportEntry[];
+  unchangedCount: number;
+  counts: {
+    new: number;
+    edit: number;
+    duplicate: number;
+  };
+}
+
+function normalizeDuplicateKey(input: string): string {
+  return normalizeText(input)
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getIncipitKey(lines: SongLine[]): string {
+  for (const line of lines) {
+    const cleaned = normalizeDuplicateKey(line.lyric || '');
+    if (cleaned.length >= 24) {
+      return cleaned.slice(0, 80);
+    }
+  }
+  return '';
+}
+
+function isSameSongContent(item: RawSong, existing: EnrichedSong): boolean {
+  const itemCats = normalizeSongCategories(item);
+  const sameCategories =
+    itemCats.length === 0 ||
+    JSON.stringify(itemCats) === JSON.stringify(existing.categories);
+  const sameAuthors =
+    JSON.stringify(item.authors) === JSON.stringify(existing.authors);
+  const sameLines = JSON.stringify(item.lines) === JSON.stringify(existing.lines);
+  return (
+    existing.title === item.title &&
+    existing.page === item.page &&
+    sameAuthors &&
+    sameLines &&
+    sameCategories
+  );
+}
+
+/**
+ * Classifies all parsed songs from a JSON file without any hard batch limit,
+ * separating brand-new songs, updates to existing songs (same ID),
+ * possible duplicates (same normalized title, same incipit, or repeated inside the JSON),
+ * and already-identical songs.
+ */
+export function classifyImportedSongs(
+  parsedSongs: RawSong[],
+  existingSongs: EnrichedSong[],
+): ClassifiedImportResult {
+  const existingById = new Map<string, EnrichedSong>();
+  const existingByTitle = new Map<string, EnrichedSong>();
+  const existingByIncipit = new Map<string, EnrichedSong>();
+
+  for (const song of existingSongs) {
+    existingById.set(song.id, song);
+    const titleKey = normalizeDuplicateKey(song.title);
+    if (titleKey && !existingByTitle.has(titleKey)) {
+      existingByTitle.set(titleKey, song);
+    }
+    const incipitKey = getIncipitKey(song.lines);
+    if (incipitKey && !existingByIncipit.has(incipitKey)) {
+      existingByIncipit.set(incipitKey, song);
+    }
+  }
+
+  const seenIdsInFile = new Map<string, string>();
+  const seenTitlesInFile = new Map<string, string>();
+
+  const items: ClassifiedImportEntry[] = [];
+  let unchangedCount = 0;
+  const counts = {new: 0, edit: 0, duplicate: 0};
+
+  parsedSongs.forEach((rawItem, index) => {
+    const titleKey = normalizeDuplicateKey(rawItem.title);
+    const incipitKey = getIncipitKey(rawItem.lines);
+    const key = `${index}:${rawItem.id}`;
+
+    // 1. Repeated inside the same uploaded JSON file
+    const repeatedByIdTitle = seenIdsInFile.get(rawItem.id);
+    const repeatedByTitle = titleKey ? seenTitlesInFile.get(titleKey) : undefined;
+    if (repeatedByIdTitle || repeatedByTitle) {
+      const existingMatch =
+        existingById.get(rawItem.id) ||
+        (titleKey ? existingByTitle.get(titleKey) : undefined) ||
+        null;
+      const uniqueSong: RawSong = repeatedByIdTitle
+        ? {...rawItem, id: `${rawItem.id.slice(0, 118)}-dup-${index + 1}`}
+        : rawItem;
+      counts.duplicate++;
+      items.push({
+        key,
+        song: uniqueSong,
+        existing: existingMatch,
+        kind: 'duplicate',
+        matchReason: `Ripetuto nello stesso file JSON (come «${repeatedByIdTitle || repeatedByTitle}»)`,
+      });
+      return;
+    }
+
+    seenIdsInFile.set(rawItem.id, rawItem.title);
+    if (titleKey) {
+      seenTitlesInFile.set(titleKey, rawItem.title);
+    }
+
+    // 2. Exact ID match in existing repertoire
+    const existingByIdMatch = existingById.get(rawItem.id);
+    if (existingByIdMatch) {
+      if (isSameSongContent(rawItem, existingByIdMatch)) {
+        unchangedCount++;
+        return;
+      }
+      counts.edit++;
+      items.push({
+        key,
+        song: rawItem,
+        existing: existingByIdMatch,
+        kind: 'edit',
+        matchReason: `Aggiorna «${existingByIdMatch.title}»${existingByIdMatch.page ? ` (p. ${existingByIdMatch.page})` : ''}`,
+      });
+      return;
+    }
+
+    // 3. Same normalized title as an existing song (different ID)
+    const titleMatch = titleKey ? existingByTitle.get(titleKey) : undefined;
+    if (titleMatch) {
+      counts.duplicate++;
+      items.push({
+        key,
+        song: rawItem,
+        existing: titleMatch,
+        kind: 'duplicate',
+        matchReason: `Già nel canzoniere con stesso titolo: «${titleMatch.title}»${titleMatch.page ? ` (p. ${titleMatch.page})` : ''}`,
+      });
+      return;
+    }
+
+    // 4. Same opening lyric line (incipit) as an existing song
+    const incipitMatch = incipitKey ? existingByIncipit.get(incipitKey) : undefined;
+    if (incipitMatch) {
+      counts.duplicate++;
+      items.push({
+        key,
+        song: rawItem,
+        existing: incipitMatch,
+        kind: 'duplicate',
+        matchReason: `Stesso incipit di «${incipitMatch.title}»${incipitMatch.page ? ` (p. ${incipitMatch.page})` : ''}`,
+      });
+      return;
+    }
+
+    // 5. Brand-new song
+    counts.new++;
+    items.push({
+      key,
+      song: rawItem,
+      existing: null,
+      kind: 'new',
+    });
+  });
+
+  return {items, unchangedCount, counts};
+}
+
 export function parseChordProLikeEditor(text: string): SongLine[] {
   const rawLines = text.replace(/\r\n/g, '\n').split('\n');
   const result: SongLine[] = [];
