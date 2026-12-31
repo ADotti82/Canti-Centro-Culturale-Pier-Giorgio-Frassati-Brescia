@@ -511,7 +511,7 @@ export function SettingsView({
                 4. Scalette e condivisione con il coro
               </h3>
               <p>
-                Nella sezione <strong>Scalette</strong> puoi preparare l’elenco dei canti per una Messa, un incontro o una veglia: aggiungi i canti dal repertorio, riordinali con le frecce e scrivi brevi note per ogni momento (es. Ingresso, Offertorio, Comunione). Puoi condividere la scaletta generando un <strong>link pubblico</strong> che chiunque può aprire senza registrarsi, oppure salvarla e scambiarla come file JSON.
+                Nella sezione <strong>Scalette</strong> puoi preparare l’elenco dei canti per una Messa, un incontro o una veglia: aggiungi i canti dal repertorio, riordinali con le frecce e scrivi brevi note per ogni momento (es. Ingresso, Offertorio, Comunione). Tocca <strong>Condividi scaletta</strong> per inviare un link autonomo riconosciuto direttamente dall’app (anche offline e senza accesso), oppure usa <strong>Apri da link</strong> o i file JSON.
               </p>
             </div>
             <div>

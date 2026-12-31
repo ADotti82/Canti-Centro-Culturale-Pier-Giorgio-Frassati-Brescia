@@ -28,18 +28,25 @@ import {TunerView} from './components/TunerView';
 import {auth} from './firebase';
 import {
   completeGoogleRedirectSignIn,
+  DEFAULT_REPERTOIRE_META,
   ensureUserProfile,
   fetchRepertoireMeta,
   fetchSharedSetlist,
   fetchSongOverridesWithStatus,
   hasPendingGoogleRedirect,
   type FormattedAuthError,
+  type SyncRepertoireOptions,
 } from './lib/cloudService';
-import {loadOverridesFromIndexedDb, saveOverridesToIndexedDb} from './lib/overrideCache';
 import {
+  loadSyncCacheFromIndexedDb,
+  saveOverridesToIndexedDb,
+} from './lib/overrideCache';
+import {
+  buildSetlistShareUrl,
   buildSongShareUrl,
   buildTabShareUrl,
   getTabShareMeta,
+  parseSetlistLinkFromSearch,
   parseSongLinkFromSearch,
   parseTabFromSearch,
   sharePageLink,
@@ -94,6 +101,9 @@ export default function App() {
   const [favorites, setFavorites] = useState<string[]>(loadFavorites);
   const [recents, setRecents] = useState<string[]>(loadRecents);
   const [setlists, setSetlists] = useState<Setlist[]>(loadSetlists);
+  const [activeSetlistId, setActiveSetlistId] = useState<string | null>(
+    () => loadSetlists()[0]?.id || null,
+  );
   const [transpositions, setTranspositions] = useState<Record<string, number>>(() => {
     const saved = loadTranspositions();
     if (typeof window !== 'undefined') {
@@ -110,11 +120,7 @@ export default function App() {
   const cloudSyncedRef = useRef(false);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [retryingCloudSync, setRetryingCloudSync] = useState(false);
-  const [meta, setMeta] = useState<RepertoireMeta>({
-    version: 1,
-    versionLabel: '1.0 — Edizione comunitaria',
-    allowDirectCollaboratorPublish: false,
-  });
+  const [meta, setMeta] = useState<RepertoireMeta>(DEFAULT_REPERTOIRE_META);
 
   // Firebase Auth & Server-Enforced Role Profile
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -125,8 +131,17 @@ export default function App() {
   const [profileError, setProfileError] = useState<string | null>(null);
   const [proposalSeedSong, setProposalSeedSong] = useState<EnrichedSong | null>(null);
 
-  // Shared Setlist (?scaletta=<id>)
-  const [sharedSetlist, setSharedSetlist] = useState<SharedSetlistPayload | null>(null);
+  // Shared Setlist (?scalettaData=... autonomous link or legacy ?scaletta=<id>)
+  const [sharedSetlist, setSharedSetlist] = useState<SharedSetlistPayload | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return parseSetlistLinkFromSearch(window.location.search)?.payload ?? null;
+  });
+  const [sharedSetlistCloudId, setSharedSetlistCloudId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const parsed = parseSetlistLinkFromSearch(window.location.search);
+    return parsed?.payload ? null : parsed?.cloudShareId ?? null;
+  });
+  const [sharedSetlistError, setSharedSetlistError] = useState<string | null>(null);
 
   // Celebration Mode state
   const [celebrationState, setCelebrationState] = useState<{
@@ -161,17 +176,31 @@ export default function App() {
     return () => media.removeEventListener('change', apply);
   }, [settings.theme]);
 
-  // Keep clean shareable URL in sync with open song or active section
+  // Keep clean shareable URL in sync with open song, shared setlist, or active section
   const activeSongTranspose = selectedSongId ? transpositions[selectedSongId] ?? 0 : 0;
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const currentParams = new URLSearchParams(window.location.search);
-    // Preserve ?scaletta=<id> while a shared setlist link is active
-    if (currentParams.has('scaletta') && !selectedSongId) return;
 
-    const targetUrl = selectedSongId
-      ? buildSongShareUrl(selectedSongId, activeSongTranspose)
-      : buildTabShareUrl(activeTab);
+    let targetUrl: string;
+    if (selectedSongId) {
+      targetUrl = buildSongShareUrl(selectedSongId, activeSongTranspose);
+    } else if (activeTab === 'setlists' && sharedSetlist) {
+      if (sharedSetlistCloudId) {
+        const url = new URL(window.location.href);
+        url.pathname = '/';
+        url.search = '';
+        url.hash = '';
+        url.searchParams.set('scaletta', sharedSetlistCloudId);
+        targetUrl = url.toString();
+      } else {
+        targetUrl = buildSetlistShareUrl(sharedSetlist);
+      }
+    } else if (activeTab === 'setlists' && sharedSetlistCloudId) {
+      // Preserve legacy ?scaletta=<id> while still fetching it
+      return;
+    } else {
+      targetUrl = buildTabShareUrl(activeTab);
+    }
 
     if (window.location.href !== targetUrl) {
       try {
@@ -180,9 +209,9 @@ export default function App() {
         // Ignore restricted history APIs
       }
     }
-  }, [selectedSongId, activeSongTranspose, activeTab]);
+  }, [selectedSongId, activeSongTranspose, activeTab, sharedSetlist, sharedSetlistCloudId]);
 
-  // Support browser back/forward navigation across URL deep links
+  // Support browser back/forward navigation across URL deep links (songs, setlists, tabs)
   useEffect(() => {
     const onPopState = () => {
       const linkedSong = parseSongLinkFromSearch(window.location.search);
@@ -197,6 +226,16 @@ export default function App() {
         return;
       }
       setSelectedSongId(null);
+
+      const linkedSetlist = parseSetlistLinkFromSearch(window.location.search);
+      if (linkedSetlist?.payload) {
+        setSharedSetlist(linkedSetlist.payload);
+        setSharedSetlistCloudId(null);
+        setSharedSetlistError(null);
+        setActiveTab('setlists');
+        return;
+      }
+
       const tabFromUrl = parseTabFromSearch(window.location.search);
       setActiveTab(tabFromUrl || 'home');
     };
@@ -204,15 +243,20 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const syncCloudRepertoire = useCallback(async () => {
-    const [syncResult, cloudMeta] = await Promise.all([
-      fetchSongOverridesWithStatus(),
-      fetchRepertoireMeta(),
-    ]);
+  const syncCloudRepertoire = useCallback(async (options?: SyncRepertoireOptions) => {
+    const syncResult = await fetchSongOverridesWithStatus(options);
     if (syncResult.syncedFromCloud) {
       cloudSyncedRef.current = true;
       setOverrides(syncResult.overrides);
       setCloudSyncError(null);
+      if (syncResult.skippedDueToCooldown) {
+        if (syncResult.cachedMeta) {
+          setMeta(syncResult.cachedMeta);
+        }
+      } else {
+        const cloudMeta = await fetchRepertoireMeta(syncResult.cachedMeta);
+        setMeta(cloudMeta);
+      }
     } else {
       // Never downgrade an already populated in-memory repertoire with a failed fetch
       setOverrides((prev) =>
@@ -220,35 +264,52 @@ export default function App() {
           ? syncResult.overrides
           : prev,
       );
+      if (syncResult.cachedMeta) {
+        setMeta(syncResult.cachedMeta);
+      }
       setCloudSyncError(syncResult.errorMessage);
     }
-    setMeta(cloudMeta);
   }, []);
 
-  // Hydrate high-capacity IndexedDB cache + run background paginated cloud sync
+  // Hydrate high-capacity IndexedDB cache + run quota-efficient incremental cloud sync
   useEffect(() => {
     let active = true;
 
-    void loadOverridesFromIndexedDb().then((cached) => {
+    void loadSyncCacheFromIndexedDb().then((snapshot) => {
       if (!active || cloudSyncedRef.current) return;
-      if (Object.keys(cached).length > 0) {
-        setOverrides(cached);
+      if (Object.keys(snapshot.overrides).length > 0) {
+        setOverrides(snapshot.overrides);
+      }
+      if (snapshot.meta) {
+        setMeta(snapshot.meta);
       }
     });
 
     void syncCloudRepertoire();
 
-    const params = new URLSearchParams(window.location.search);
-    const shareId = params.get('scaletta');
-    if (shareId) {
-      void fetchSharedSetlist(shareId)
+    const parsedLink = parseSetlistLinkFromSearch(window.location.search);
+    if (parsedLink?.cloudShareId && !parsedLink.payload) {
+      setActiveTab('setlists');
+      void fetchSharedSetlist(parsedLink.cloudShareId)
         .then((payload) => {
-          if (active && payload) {
+          if (!active) return;
+          if (payload) {
             setSharedSetlist(payload);
+            setSharedSetlistCloudId(parsedLink.cloudShareId!);
+            setSharedSetlistError(null);
             setActiveTab('setlists');
+          } else {
+            setSharedSetlistCloudId(null);
+            setSharedSetlistError('La scaletta condivisa non è stata trovata.');
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!active) return;
+          setSharedSetlistCloudId(null);
+          setSharedSetlistError(
+            'Impossibile scaricare questo vecchio link cloud (rete assente o quota Firestore temporaneamente esaurita). Chiedi di ricondividerla con il nuovo link autonomo.',
+          );
+        });
     }
     return () => {
       active = false;
@@ -435,6 +496,33 @@ export default function App() {
         text: `Apri il canto «${selectedSong.title}» su Il popolo canta:`,
         url: buildSongShareUrl(selectedSong.id, semi),
       };
+    } else if (activeTab === 'setlists' && sharedSetlist && sharedSetlist.items.length > 0) {
+      const countLabel =
+        sharedSetlist.items.length === 1 ? '1 canto' : `${sharedSetlist.items.length} canti`;
+      payload = {
+        title: `${sharedSetlist.title} — Scaletta | Il popolo canta`,
+        text: `Apri la scaletta «${sharedSetlist.title}» (${countLabel}) su Il popolo canta:`,
+        url: buildSetlistShareUrl(sharedSetlist),
+      };
+    } else if (activeTab === 'setlists') {
+      const activeLocal =
+        setlists.find((s) => s.id === activeSetlistId) || setlists[0] || null;
+      if (activeLocal && activeLocal.items.length > 0) {
+        const countLabel =
+          activeLocal.items.length === 1 ? '1 canto' : `${activeLocal.items.length} canti`;
+        payload = {
+          title: `${activeLocal.title} — Scaletta | Il popolo canta`,
+          text: `Apri la scaletta «${activeLocal.title}» (${countLabel}) su Il popolo canta:`,
+          url: buildSetlistShareUrl(activeLocal),
+        };
+      } else {
+        const tabMeta = getTabShareMeta(activeTab);
+        payload = {
+          title: tabMeta.title,
+          text: tabMeta.text,
+          url: buildTabShareUrl(activeTab),
+        };
+      }
     } else {
       const tabMeta = getTabShareMeta(activeTab);
       payload = {
@@ -449,7 +537,7 @@ export default function App() {
       setPageShareFeedback('Link copiato negli appunti');
       setTimeout(() => setPageShareFeedback(null), 2400);
     }
-  }, [selectedSong, transpositions, activeTab]);
+  }, [selectedSong, transpositions, activeTab, sharedSetlist, setlists, activeSetlistId]);
 
   const handleOverrideApplied = useCallback((override: SongOverride) => {
     cloudSyncedRef.current = true;
@@ -473,10 +561,19 @@ export default function App() {
     });
   }, []);
 
-  const handleRefreshRepertoire = useCallback(async () => {
+  const handleRetryCloudSync = useCallback(async () => {
     setRetryingCloudSync(true);
     try {
-      await syncCloudRepertoire();
+      await syncCloudRepertoire({ignoreCooldown: true});
+    } finally {
+      setRetryingCloudSync(false);
+    }
+  }, [syncCloudRepertoire]);
+
+  const handleForceFullRepertoireRefresh = useCallback(async () => {
+    setRetryingCloudSync(true);
+    try {
+      await syncCloudRepertoire({forceFullSync: true, ignoreCooldown: true});
     } finally {
       setRetryingCloudSync(false);
     }
@@ -610,7 +707,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={retryingCloudSync}
-                  onClick={() => void handleRefreshRepertoire()}
+                  onClick={() => void handleRetryCloudSync()}
                   className="min-h-[34px] px-3 rounded-lg bg-amber-900/10 dark:bg-amber-400/15 hover:bg-amber-900/15 dark:hover:bg-amber-400/25 font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
                 >
                   <RotateCcw className={`w-3.5 h-3.5 ${retryingCloudSync ? 'animate-spin' : ''}`} />
@@ -700,11 +797,26 @@ export default function App() {
               songs={songs}
               setlists={setlists}
               settings={settings}
+              activeSetlistId={activeSetlistId}
+              onActiveSetlistIdChange={setActiveSetlistId}
               sharedSetlist={sharedSetlist}
+              sharedSetlistError={sharedSetlistError}
+              onOpenSharedSetlist={(payload, cloudId) => {
+                setSharedSetlist(payload);
+                setSharedSetlistCloudId(cloudId ?? null);
+                setSharedSetlistError(null);
+              }}
               onDismissSharedSetlist={() => {
                 setSharedSetlist(null);
+                setSharedSetlistCloudId(null);
+                setSharedSetlistError(null);
                 const url = new URL(window.location.href);
                 url.searchParams.delete('scaletta');
+                url.searchParams.delete('scalettaData');
+                url.searchParams.delete('sd');
+                url.searchParams.delete('url');
+                url.searchParams.delete('text');
+                url.searchParams.delete('title');
                 window.history.replaceState({}, '', url.toString());
               }}
               onSaveSharedLocally={handleSaveSharedLocally}
@@ -731,7 +843,7 @@ export default function App() {
               meta={meta}
               onUpdateSettings={updateSettings}
               onResetSettings={resetSettings}
-              onRefreshRepertoire={handleRefreshRepertoire}
+              onRefreshRepertoire={handleForceFullRepertoireRefresh}
               onOpenAdmin={() => handleNavigate('admin')}
             />
           ) : (

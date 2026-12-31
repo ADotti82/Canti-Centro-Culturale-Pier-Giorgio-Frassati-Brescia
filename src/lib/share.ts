@@ -1,4 +1,4 @@
-import type {AppTab} from './types';
+import type {AppTab, SetlistItem, SharedSetlistPayload} from './types';
 
 const TAB_TO_SLUG: Record<Exclude<AppTab, 'home' | 'admin'>, string> = {
   repertoire: 'repertorio',
@@ -26,7 +26,236 @@ const SLUG_TO_TAB: Record<string, AppTab> = {
   admin: 'admin',
 };
 
+type CompactSetlistItemV1 = string | [string, number] | [string, number, string];
+
+interface CompactSetlistV1 {
+  v: 1;
+  t: string;
+  n?: string;
+  i: CompactSetlistItemV1[];
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlToBytes(token: string): Uint8Array | null {
+  const cleaned = token.trim().replace(/-/g, '+').replace(/_/g, '/');
+  if (!cleaned || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+    return null;
+  }
+  const padded = cleaned + '='.repeat((4 - (cleaned.length % 4)) % 4);
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeSharedSetlist(
+  title: unknown,
+  notes: unknown,
+  rawItems: unknown[],
+): SharedSetlistPayload | null {
+  const cleanTitle =
+    typeof title === 'string' && title.trim()
+      ? title.trim().slice(0, 120)
+      : 'Scaletta comunitaria';
+  const cleanNotes = typeof notes === 'string' ? notes.trim().slice(0, 1000) : '';
+  const items: SetlistItem[] = [];
+
+  for (const entry of rawItems.slice(0, 60)) {
+    if (typeof entry === 'string') {
+      const songId = entry.trim().slice(0, 128);
+      if (songId) items.push({songId, note: '', transpose: 0});
+    } else if (Array.isArray(entry) && typeof entry[0] === 'string') {
+      const songId = entry[0].trim().slice(0, 128);
+      if (!songId) continue;
+      const rawT = typeof entry[1] === 'number' && Number.isFinite(entry[1]) ? entry[1] : 0;
+      const transpose = Math.max(-12, Math.min(12, Math.round(rawT)));
+      const note = typeof entry[2] === 'string' ? entry[2].trim().slice(0, 500) : '';
+      items.push({songId, note, transpose});
+    } else if (entry && typeof entry === 'object' && 'songId' in entry) {
+      const obj = entry as {songId?: unknown; note?: unknown; transpose?: unknown};
+      const songId = typeof obj.songId === 'string' ? obj.songId.trim().slice(0, 128) : '';
+      if (!songId) continue;
+      const rawT =
+        typeof obj.transpose === 'number' && Number.isFinite(obj.transpose) ? obj.transpose : 0;
+      const transpose = Math.max(-12, Math.min(12, Math.round(rawT)));
+      const note = typeof obj.note === 'string' ? obj.note.trim().slice(0, 500) : '';
+      items.push({songId, note, transpose});
+    }
+  }
+
+  if (items.length === 0) return null;
+  return {title: cleanTitle, notes: cleanNotes, items};
+}
+
+/**
+ * Encodes a setlist into a compact, URL-safe self-contained token (0 Firestore quota, works offline).
+ */
+export function encodeSetlistPayload(setlist: {
+  title: string;
+  notes?: string;
+  items: SetlistItem[];
+}): string {
+  const title = (setlist.title || '').trim().slice(0, 120) || 'Scaletta comunitaria';
+  const notes = (setlist.notes || '').trim().slice(0, 1000);
+  const compactItems: CompactSetlistItemV1[] = setlist.items.slice(0, 60).map((it) => {
+    const id = it.songId.trim().slice(0, 128);
+    const transpose = Math.max(-12, Math.min(12, Math.round(it.transpose || 0)));
+    const note = (it.note || '').trim().slice(0, 500);
+    if (note) return [id, transpose, note];
+    if (transpose !== 0) return [id, transpose];
+    return id;
+  });
+
+  const payload: CompactSetlistV1 = {
+    v: 1,
+    t: title,
+    ...(notes ? {n: notes} : {}),
+    i: compactItems,
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  return bytesToBase64Url(bytes);
+}
+
+/**
+ * Decodes a self-contained Base64URL setlist token back into a validated SharedSetlistPayload.
+ */
+export function decodeSetlistPayload(token: string): SharedSetlistPayload | null {
+  if (!token || token.length > 24000) return null;
+  const bytes = base64UrlToBytes(token);
+  if (!bytes) return null;
+  try {
+    const json = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(json) as Partial<CompactSetlistV1> & {
+      title?: unknown;
+      notes?: unknown;
+      items?: unknown[];
+    };
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (Array.isArray(parsed.i)) {
+      return sanitizeSharedSetlist(parsed.t, parsed.n, parsed.i);
+    }
+    if (Array.isArray(parsed.items)) {
+      return sanitizeSharedSetlist(parsed.title, parsed.notes, parsed.items);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildSetlistShareUrl(setlist: {
+  title: string;
+  notes?: string;
+  items: SetlistItem[];
+}): string {
+  const encoded = encodeSetlistPayload(setlist);
+  if (typeof window === 'undefined') {
+    return `/?scalettaData=${encoded}`;
+  }
+  const url = new URL(window.location.href);
+  url.pathname = '/';
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('scalettaData', encoded);
+  return url.toString();
+}
+
+export interface ParsedSetlistLink {
+  payload?: SharedSetlistPayload;
+  cloudShareId?: string;
+}
+
+export function parseSetlistLinkFromSearch(search: string): ParsedSetlistLink | null {
+  const params = new URLSearchParams(search);
+
+  const rawData = (params.get('scalettaData') || params.get('sd') || '').trim();
+  if (rawData) {
+    const payload = decodeSetlistPayload(rawData);
+    if (payload) return {payload};
+  }
+
+  const cloudShareId = (params.get('scaletta') || '').trim();
+  if (cloudShareId && /^[a-zA-Z0-9_-]{1,128}$/.test(cloudShareId)) {
+    return {cloudShareId};
+  }
+
+  // PWA Web Share Target fallback (?url=... or ?text=... containing a setlist link)
+  const sharedTargetUrl = params.get('url') || '';
+  const sharedTargetText = params.get('text') || '';
+  if (sharedTargetUrl || sharedTargetText) {
+    const combined = `${sharedTargetUrl} ${sharedTargetText}`.trim();
+    const extracted = parseSharedSetlistFromUrlOrText(combined, false);
+    if (extracted) return extracted;
+  }
+
+  return null;
+}
+
+/**
+ * Extracts a shared setlist from a full URL, query string, pasted WhatsApp/Telegram message,
+ * or raw encoded token so users can open shared setlists directly inside the app.
+ */
+export function parseSharedSetlistFromUrlOrText(
+  input: string,
+  allowRawToken = true,
+): ParsedSetlistLink | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // 1. Check any http(s) URLs embedded in pasted message text
+  const urlMatches = trimmed.match(/https?:\/\/[^\s<>"']+/gi) || [];
+  for (const candidate of urlMatches) {
+    try {
+      const cleaned = candidate.replace(/[),.;!?]+$/, '');
+      const parsedUrl = new URL(cleaned);
+      const fromQuery = parseSetlistLinkFromSearch(parsedUrl.search);
+      if (fromQuery) return fromQuery;
+      if (parsedUrl.hash.includes('scaletta')) {
+        const hashSearch = parsedUrl.hash.slice(parsedUrl.hash.indexOf('?'));
+        const fromHash = parseSetlistLinkFromSearch(hashSearch);
+        if (fromHash) return fromHash;
+      }
+    } catch {
+      // Ignore malformed candidate URLs
+    }
+  }
+
+  // 2. Relative query string (?scalettaData=... or ?scaletta=...)
+  if (trimmed.includes('scalettaData=') || trimmed.includes('scaletta=')) {
+    const qIdx = trimmed.indexOf('?');
+    const queryStr = qIdx >= 0 ? trimmed.slice(qIdx) : `?${trimmed}`;
+    const fromQuery = parseSetlistLinkFromSearch(queryStr);
+    if (fromQuery) return fromQuery;
+  }
+
+  // 3. Raw encoded token pasted directly
+  if (allowRawToken) {
+    const decoded = decodeSetlistPayload(trimmed);
+    if (decoded) return {payload: decoded};
+  }
+
+  return null;
+}
+
 export function parseTabFromSearch(search: string): AppTab | null {
+  if (parseSetlistLinkFromSearch(search)) {
+    return 'setlists';
+  }
   const params = new URLSearchParams(search);
   const area = (params.get('area') || '').toLowerCase();
   if (area === 'collaboratori' || area === 'admin' || params.get('collaboratori') === '1') {

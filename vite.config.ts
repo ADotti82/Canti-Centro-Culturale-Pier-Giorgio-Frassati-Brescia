@@ -33,6 +33,15 @@ export default defineConfig(() => {
           scope: './',
           start_url: './',
           categories: ['music', 'books', 'lifestyle'],
+          share_target: {
+            action: './',
+            method: 'GET',
+            params: {
+              title: 'title',
+              text: 'text',
+              url: 'url',
+            },
+          },
           icons: [
             {
               src: 'pwa-192x192.png',

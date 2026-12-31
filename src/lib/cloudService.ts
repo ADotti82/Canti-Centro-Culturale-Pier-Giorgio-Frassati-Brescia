@@ -19,6 +19,7 @@ import {
   serverTimestamp,
   setDoc,
   startAfter,
+  Timestamp,
   updateDoc,
   where,
   type DocumentData,
@@ -34,7 +35,12 @@ import {
   OperationType,
 } from '../firebase';
 import {normalizeSongCategories} from './categories';
-import {loadOverridesFromIndexedDb, saveOverridesToIndexedDb} from './overrideCache';
+import {
+  loadSyncCacheFromIndexedDb,
+  saveRepertoireMetaToIndexedDb,
+  saveSyncCacheToIndexedDb,
+  type CloudSyncState,
+} from './overrideCache';
 import {slugifySongId} from './songData';
 import type {
   ProposalDoc,
@@ -476,16 +482,158 @@ export interface SongOverridesSyncResult {
   errorMessage: string | null;
   isQuotaError: boolean;
   totalDocs: number;
+  fetchedDocs: number;
+  mode: 'cooldown' | 'delta' | 'full' | 'cache_fallback';
+  skippedDueToCooldown: boolean;
+  cachedMeta: RepertoireMeta | null;
+}
+
+export interface SyncRepertoireOptions {
+  /** Forces a complete paginated download of every cloud song document. */
+  forceFullSync?: boolean;
+  /** Bypasses the automatic cooldown window (e.g. when user clicks Riprova). */
+  ignoreCooldown?: boolean;
 }
 
 const SONGS_PAGE_SIZE = 400;
 const SONGS_MAX_PAGES = 25; // Up to 10,000 cloud song documents
+const SYNC_COOLDOWN_MS = 5 * 60 * 1000; // Avoid redundant Firestore queries on rapid reloads
 
-export async function fetchSongOverridesWithStatus(): Promise<SongOverridesSyncResult> {
+interface ServerCursor {
+  seconds: number;
+  nanoseconds: number;
+}
+
+function extractFirestoreTimestamp(value: unknown): ServerCursor | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as {seconds?: unknown; nanoseconds?: unknown};
+  if (
+    typeof candidate.seconds === 'number' &&
+    Number.isFinite(candidate.seconds) &&
+    typeof candidate.nanoseconds === 'number' &&
+    Number.isFinite(candidate.nanoseconds)
+  ) {
+    return {seconds: candidate.seconds, nanoseconds: candidate.nanoseconds};
+  }
+  return null;
+}
+
+function isNewerCursor(a: ServerCursor, b: ServerCursor | null): boolean {
+  if (!b) return true;
+  if (a.seconds !== b.seconds) return a.seconds > b.seconds;
+  return a.nanoseconds > b.nanoseconds;
+}
+
+export async function fetchSongOverridesWithStatus(
+  options: SyncRepertoireOptions = {},
+): Promise<SongOverridesSyncResult> {
+  const {forceFullSync = false, ignoreCooldown = false} = options;
+  const snapshot = await loadSyncCacheFromIndexedDb();
+  const cachedOverrides = snapshot.overrides;
+  const prevSyncState = snapshot.syncState;
+  const cachedMeta = snapshot.meta;
+
+  // 1. Cooldown fast-path: 0 Firestore reads when we already synced recently
+  if (
+    !forceFullSync &&
+    !ignoreCooldown &&
+    prevSyncState?.hasFullBaseline &&
+    typeof prevSyncState.lastSuccessfulSyncAtMs === 'number' &&
+    Date.now() - prevSyncState.lastSuccessfulSyncAtMs < SYNC_COOLDOWN_MS
+  ) {
+    return {
+      overrides: cachedOverrides,
+      syncedFromCloud: true,
+      errorMessage: null,
+      isQuotaError: false,
+      totalDocs: Object.keys(cachedOverrides).length,
+      fetchedDocs: 0,
+      mode: 'cooldown',
+      skippedDueToCooldown: true,
+      cachedMeta,
+    };
+  }
+
+  const canRunDeltaSync =
+    !forceFullSync &&
+    Boolean(prevSyncState?.hasFullBaseline) &&
+    typeof prevSyncState?.lastDocUpdatedAtSeconds === 'number';
+
   try {
+    if (canRunDeltaSync && prevSyncState && prevSyncState.lastDocUpdatedAtSeconds !== null) {
+      // 2. Incremental Delta Sync: fetch ONLY songs created/updated/soft-deleted after our exact server cursor
+      const cursorTs = new Timestamp(
+        prevSyncState.lastDocUpdatedAtSeconds,
+        prevSyncState.lastDocUpdatedAtNanoseconds ?? 0,
+      );
+      let maxCursor: ServerCursor = {
+        seconds: prevSyncState.lastDocUpdatedAtSeconds,
+        nanoseconds: prevSyncState.lastDocUpdatedAtNanoseconds ?? 0,
+      };
+
+      const merged: Record<string, SongOverride> = {...cachedOverrides};
+      let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+      let fetchedDocs = 0;
+
+      for (let page = 0; page < SONGS_MAX_PAGES; page++) {
+        const q: Query<DocumentData> = lastDoc
+          ? query(
+              collection(db, 'songs'),
+              where('updatedAt', '>', cursorTs),
+              orderBy('updatedAt', 'asc'),
+              startAfter(lastDoc),
+              limit(SONGS_PAGE_SIZE),
+            )
+          : query(
+              collection(db, 'songs'),
+              where('updatedAt', '>', cursorTs),
+              orderBy('updatedAt', 'asc'),
+              limit(SONGS_PAGE_SIZE),
+            );
+
+        const snap = await getDocs(q);
+        for (const d of snap.docs) {
+          const data = d.data() as SongOverride;
+          merged[d.id] = {...data, id: data.id || d.id};
+          const docTs = extractFirestoreTimestamp((data as {updatedAt?: unknown}).updatedAt);
+          if (docTs && isNewerCursor(docTs, maxCursor)) {
+            maxCursor = docTs;
+          }
+        }
+        fetchedDocs += snap.docs.length;
+
+        if (snap.docs.length < SONGS_PAGE_SIZE) {
+          break;
+        }
+        lastDoc = snap.docs[snap.docs.length - 1];
+      }
+
+      const nextSyncState: CloudSyncState = {
+        hasFullBaseline: true,
+        lastDocUpdatedAtSeconds: maxCursor.seconds,
+        lastDocUpdatedAtNanoseconds: maxCursor.nanoseconds,
+        lastSuccessfulSyncAtMs: Date.now(),
+      };
+      await saveSyncCacheToIndexedDb(merged, nextSyncState);
+
+      return {
+        overrides: merged,
+        syncedFromCloud: true,
+        errorMessage: null,
+        isQuotaError: false,
+        totalDocs: Object.keys(merged).length,
+        fetchedDocs,
+        mode: 'delta',
+        skippedDueToCooldown: false,
+        cachedMeta,
+      };
+    }
+
+    // 3. Full Baseline Sync: runs only on first visit on a device or when explicitly forced in Settings
     const map: Record<string, SongOverride> = {};
     let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
     let totalDocs = 0;
+    let maxCursor: ServerCursor | null = null;
 
     for (let page = 0; page < SONGS_MAX_PAGES; page++) {
       const q: Query<DocumentData> = lastDoc
@@ -501,6 +649,10 @@ export async function fetchSongOverridesWithStatus(): Promise<SongOverridesSyncR
       for (const d of snap.docs) {
         const data = d.data() as SongOverride;
         map[d.id] = {...data, id: data.id || d.id};
+        const docTs = extractFirestoreTimestamp((data as {updatedAt?: unknown}).updatedAt);
+        if (docTs && isNewerCursor(docTs, maxCursor)) {
+          maxCursor = docTs;
+        }
       }
       totalDocs += snap.docs.length;
 
@@ -510,17 +662,32 @@ export async function fetchSongOverridesWithStatus(): Promise<SongOverridesSyncR
       lastDoc = snap.docs[snap.docs.length - 1];
     }
 
-    // Persist to IndexedDB only after all pages completed without error
-    await saveOverridesToIndexedDb(map);
+    // If collection is empty, anchor cursor slightly before now so subsequent visits still use delta sync
+    const baselineCursor: ServerCursor = maxCursor ?? {
+      seconds: Math.max(0, Math.floor(Date.now() / 1000) - 10),
+      nanoseconds: 0,
+    };
+
+    const nextSyncState: CloudSyncState = {
+      hasFullBaseline: true,
+      lastDocUpdatedAtSeconds: baselineCursor.seconds,
+      lastDocUpdatedAtNanoseconds: baselineCursor.nanoseconds,
+      lastSuccessfulSyncAtMs: Date.now(),
+    };
+
+    await saveSyncCacheToIndexedDb(map, nextSyncState);
     return {
       overrides: map,
       syncedFromCloud: true,
       errorMessage: null,
       isQuotaError: false,
       totalDocs,
+      fetchedDocs: totalDocs,
+      mode: 'full',
+      skippedDueToCooldown: false,
+      cachedMeta,
     };
   } catch (error) {
-    const cached = await loadOverridesFromIndexedDb();
     const rawMsg = error instanceof Error ? error.message : String(error || '');
     const code =
       typeof error === 'object' && error !== null && 'code' in error
@@ -544,11 +711,15 @@ export async function fetchSongOverridesWithStatus(): Promise<SongOverridesSyncR
     }
 
     return {
-      overrides: cached,
+      overrides: cachedOverrides,
       syncedFromCloud: false,
       errorMessage,
       isQuotaError,
-      totalDocs: Object.keys(cached).length,
+      totalDocs: Object.keys(cachedOverrides).length,
+      fetchedDocs: 0,
+      mode: 'cache_fallback',
+      skippedDueToCooldown: false,
+      cachedMeta,
     };
   }
 }
@@ -558,16 +729,22 @@ export async function fetchSongOverrides(): Promise<Record<string, SongOverride>
   return result.overrides;
 }
 
-export async function fetchRepertoireMeta(): Promise<RepertoireMeta> {
-  const fallback: RepertoireMeta = {
-    version: 1,
-    versionLabel: '1.0 — Edizione comunitaria',
-    allowDirectCollaboratorPublish: false,
-  };
+export const DEFAULT_REPERTOIRE_META: RepertoireMeta = {
+  version: 1,
+  versionLabel: '1.0 — Edizione comunitaria',
+  allowDirectCollaboratorPublish: false,
+};
+
+export async function fetchRepertoireMeta(
+  fallbackOverride?: RepertoireMeta | null,
+): Promise<RepertoireMeta> {
+  const fallback = fallbackOverride || DEFAULT_REPERTOIRE_META;
   try {
     const snap = await getDoc(doc(db, 'meta', 'repertoire'));
     if (!snap.exists()) return fallback;
-    return snap.data() as RepertoireMeta;
+    const data = snap.data() as RepertoireMeta;
+    void saveRepertoireMetaToIndexedDb(data);
+    return data;
   } catch {
     return fallback;
   }

@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   Check,
@@ -9,13 +10,20 @@ import {
   Maximize2,
   Plus,
   Search,
+  Share2,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import {useMemo, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {formatSemitoneOffset} from '../lib/chords';
-import {createSharedSetlistLink} from '../lib/cloudService';
+import {fetchSharedSetlist} from '../lib/cloudService';
+import {
+  buildSetlistShareUrl,
+  copyTextToClipboard,
+  parseSharedSetlistFromUrlOrText,
+  sharePageLink,
+} from '../lib/share';
 import {searchSongs} from '../lib/songData';
 import type {DisplaySettings, EnrichedSong, Setlist, SharedSetlistPayload} from '../lib/types';
 
@@ -23,7 +31,11 @@ interface Props {
   songs: EnrichedSong[];
   setlists: Setlist[];
   settings: DisplaySettings;
+  activeSetlistId: string | null;
+  onActiveSetlistIdChange: (id: string | null) => void;
   sharedSetlist: SharedSetlistPayload | null;
+  sharedSetlistError?: string | null;
+  onOpenSharedSetlist: (payload: SharedSetlistPayload, cloudShareId?: string | null) => void;
   onDismissSharedSetlist: () => void;
   onSaveSharedLocally: (shared: SharedSetlistPayload) => void;
   onSaveSetlists: (next: Setlist[]) => void;
@@ -35,26 +47,39 @@ export function SetlistsView({
   songs,
   setlists,
   settings,
+  activeSetlistId,
+  onActiveSetlistIdChange,
   sharedSetlist,
+  sharedSetlistError,
+  onOpenSharedSetlist,
   onDismissSharedSetlist,
   onSaveSharedLocally,
   onSaveSetlists,
   onSelectSong,
   onLaunchCelebration,
 }: Props) {
-  const [selectedId, setSelectedId] = useState<string | null>(setlists[0]?.id || null);
   const [creating, setCreating] = useState(false);
   const [newTitle, setNewTitle] = useState('');
+  const [openingLink, setOpeningLink] = useState(false);
+  const [pastedLink, setPastedLink] = useState('');
+  const [openingLinkBusy, setOpeningLinkBusy] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
   const [shareUrl, setShareUrl] = useState<string | null>(null);
-  const [shareLoading, setShareLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const songMap = useMemo(() => new Map(songs.map((s) => [s.id, s])), [songs]);
-  const activeSetlist = setlists.find((s) => s.id === selectedId) || setlists[0] || null;
+  const activeSetlist = setlists.find((s) => s.id === activeSetlistId) || setlists[0] || null;
+
+  useEffect(() => {
+    if (activeSetlist && activeSetlist.id !== activeSetlistId) {
+      onActiveSetlistIdChange(activeSetlist.id);
+    } else if (!activeSetlist && activeSetlistId !== null) {
+      onActiveSetlistIdChange(null);
+    }
+  }, [activeSetlist, activeSetlistId, onActiveSetlistIdChange]);
 
   const pickerResults = useMemo(
     () => searchSongs(songs, pickerQuery).slice(0, 40),
@@ -63,7 +88,7 @@ export function SetlistsView({
 
   const showToast = (msg: string) => {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 3200);
+    setTimeout(() => setStatusMessage(null), 3400);
   };
 
   const handleCreate = (e: React.FormEvent) => {
@@ -80,7 +105,7 @@ export function SetlistsView({
       updatedAt: now,
     };
     onSaveSetlists([created, ...setlists]);
-    setSelectedId(created.id);
+    onActiveSetlistIdChange(created.id);
     setNewTitle('');
     setCreating(false);
     setShareUrl(null);
@@ -103,15 +128,15 @@ export function SetlistsView({
       updatedAt: now,
     };
     onSaveSetlists([copy, ...setlists]);
-    setSelectedId(copy.id);
+    onActiveSetlistIdChange(copy.id);
     showToast('Scaletta duplicata.');
   };
 
   const handleDelete = (id: string) => {
     const next = setlists.filter((s) => s.id !== id);
     onSaveSetlists(next);
-    if (selectedId === id) {
-      setSelectedId(next[0]?.id || null);
+    if (activeSetlistId === id) {
+      onActiveSetlistIdChange(next[0]?.id || null);
     }
     setConfirmDeleteId(null);
     setShareUrl(null);
@@ -173,7 +198,7 @@ export function SetlistsView({
         updatedAt: now,
       };
       onSaveSetlists([imported, ...setlists]);
-      setSelectedId(imported.id);
+      onActiveSetlistIdChange(imported.id);
       showToast(`Scaletta "${imported.title}" importata.`);
     } catch {
       showToast('Impossibile importare: seleziona un file JSON di scaletta valido.');
@@ -182,32 +207,88 @@ export function SetlistsView({
     }
   };
 
-  const handleShareLink = async (sl: Setlist) => {
-    setShareLoading(true);
-    setShareUrl(null);
-    try {
-      const link = await createSharedSetlistLink(sl);
+  const handleShareSetlist = async (
+    target: {title: string; notes: string; items: Setlist['items']},
+    showInlineUrl: boolean,
+  ) => {
+    if (!target.items.length) {
+      showToast('Aggiungi almeno un canto alla scaletta prima di condividerla.');
+      return;
+    }
+    const link = buildSetlistShareUrl(target);
+    if (showInlineUrl) {
       setShareUrl(link);
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(link);
-        showToast('Link copiato negli appunti.');
+    }
+    const countLabel = target.items.length === 1 ? '1 canto' : `${target.items.length} canti`;
+    const outcome = await sharePageLink({
+      title: `${target.title} — Scaletta | Il popolo canta`,
+      text: `Apri la scaletta «${target.title}» (${countLabel}) su Il popolo canta:`,
+      url: link,
+    });
+    if (outcome === 'copied') {
+      showToast('Link scaletta copiato negli appunti.');
+    } else if (outcome === 'shared') {
+      showToast('Scaletta condivisa.');
+    } else if (outcome === 'failed') {
+      showToast('Link pronto qui sotto: copialo per condividerlo.');
+    }
+  };
+
+  const handleOpenPastedLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseSharedSetlistFromUrlOrText(pastedLink);
+    if (!parsed) {
+      showToast('Link non riconosciuto. Incolla un link scaletta di Il popolo canta.');
+      return;
+    }
+    if (parsed.payload) {
+      onOpenSharedSetlist(parsed.payload, null);
+      setPastedLink('');
+      setOpeningLink(false);
+      showToast(`Scaletta «${parsed.payload.title}» aperta.`);
+      return;
+    }
+    if (parsed.cloudShareId) {
+      setOpeningLinkBusy(true);
+      try {
+        const remote = await fetchSharedSetlist(parsed.cloudShareId);
+        if (!remote) {
+          showToast('Scaletta non trovata: controlla il link e riprova.');
+        } else {
+          onOpenSharedSetlist(remote, parsed.cloudShareId);
+          setPastedLink('');
+          setOpeningLink(false);
+          showToast(`Scaletta «${remote.title}» aperta.`);
+        }
+      } catch {
+        showToast(
+          'Impossibile aprire questo vecchio link cloud (verifica rete o quota). Chiedi di ricondividerla con il nuovo link autonomo.',
+        );
+      } finally {
+        setOpeningLinkBusy(false);
       }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Condivisione non riuscita (verifica la connessione).');
-    } finally {
-      setShareLoading(false);
     }
   };
 
   return (
     <div className="space-y-6 pb-8">
-      {/* Shared Setlist Viewer Banner (when opened via ?scaletta=...) */}
+      {sharedSetlistError && !sharedSetlist && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/90 dark:bg-amber-950/35 px-4 py-3 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2.5"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
+          <p className="leading-relaxed">{sharedSetlistError}</p>
+        </div>
+      )}
+
+      {/* Shared Setlist Viewer Banner (opened via ?scalettaData=... or legacy ?scaletta=...) */}
       {sharedSetlist && (
         <section className="rounded-3xl border border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-teal-800 dark:text-teal-300">
-                Scaletta condivisa · sola lettura
+                Scaletta condivisa · riconosciuta dall’app
               </p>
               <h2 className="font-display text-xl sm:text-2xl font-semibold text-stone-900 dark:text-stone-50 mt-1">
                 {sharedSetlist.title}
@@ -248,6 +329,14 @@ export function SetlistsView({
               </button>
               <button
                 type="button"
+                onClick={() => void handleShareSetlist(sharedSetlist, false)}
+                className="min-h-[42px] px-3.5 rounded-xl border border-teal-700/30 bg-white dark:bg-[#131e21] text-teal-900 dark:text-teal-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                Condividi
+              </button>
+              <button
+                type="button"
                 onClick={onDismissSharedSetlist}
                 aria-label="Chiudi scaletta condivisa"
                 className="min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center text-stone-500 hover:bg-black/5 cursor-pointer"
@@ -260,7 +349,29 @@ export function SetlistsView({
           <div className="rounded-2xl bg-white dark:bg-[#131e21] border border-stone-200/80 dark:border-stone-800 divide-y divide-stone-100 dark:divide-stone-800 overflow-hidden">
             {sharedSetlist.items.map((item, idx) => {
               const song = songMap.get(item.songId);
-              if (!song) return null;
+              if (!song) {
+                return (
+                  <div
+                    key={`${item.songId}-${idx}`}
+                    className="w-full min-h-[58px] px-4 py-3 text-left flex items-center justify-between gap-3 bg-stone-50/70 dark:bg-[#0d1517]/60"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-sm text-stone-600 dark:text-stone-400 truncate">
+                        {idx + 1}. Canto non ancora presente sul dispositivo ({item.songId})
+                      </p>
+                      <p className="text-xs text-stone-500 dark:text-stone-500 truncate">
+                        {[
+                          item.transpose !== 0 ? formatSemitoneOffset(item.transpose) : null,
+                          item.note ? item.note : null,
+                          'Usa Impostazioni → Forza aggiornamento se è un canto nuovo',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    </div>
+                  </div>
+                );
+              }
               return (
                 <button
                   key={`${item.songId}-${idx}`}
@@ -296,11 +407,11 @@ export function SetlistsView({
             Scalette
           </h1>
           <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-            Prepara i canti per la Messa, la preghiera e gli incontri; condividi via link o file JSON.
+            Prepara i canti per la Messa, la preghiera e gli incontri; condividi con un link riconosciuto dall’app anche offline.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             ref={fileInputRef}
             type="file"
@@ -308,6 +419,17 @@ export function SetlistsView({
             onChange={handleImportJson}
             className="hidden"
           />
+          <button
+            type="button"
+            onClick={() => {
+              setOpeningLink((v) => !v);
+              setCreating(false);
+            }}
+            className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131e21] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            Apri da link
+          </button>
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -318,7 +440,10 @@ export function SetlistsView({
           </button>
           <button
             type="button"
-            onClick={() => setCreating(true)}
+            onClick={() => {
+              setCreating(true);
+              setOpeningLink(false);
+            }}
             className="min-h-[42px] px-4 rounded-xl bg-teal-800 hover:bg-teal-900 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -335,6 +460,46 @@ export function SetlistsView({
           <Check className="w-4 h-4 shrink-0" />
           {statusMessage}
         </div>
+      )}
+
+      {openingLink && (
+        <form
+          onSubmit={(e) => void handleOpenPastedLink(e)}
+          className="rounded-2xl border border-teal-200 dark:border-teal-800/70 bg-white dark:bg-[#131e21] p-4 space-y-2.5"
+        >
+          <p className="text-xs text-stone-600 dark:text-stone-300">
+            Incolla qui un link o un messaggio ricevuto (es. da WhatsApp o Telegram) per aprire subito la scaletta nell’app:
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              autoFocus
+              value={pastedLink}
+              onChange={(e) => setPastedLink(e.target.value)}
+              placeholder="Incolla il link della scaletta..."
+              className="flex-1 min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0d1517] text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-teal-700/35"
+            />
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={openingLinkBusy || !pastedLink.trim()}
+                className="min-h-[44px] px-4 rounded-xl bg-teal-800 hover:bg-teal-900 text-white text-sm font-medium cursor-pointer disabled:opacity-50"
+              >
+                {openingLinkBusy ? 'Apertura…' : 'Apri scaletta'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpeningLink(false);
+                  setPastedLink('');
+                }}
+                className="min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-sm text-stone-600 dark:text-stone-300 cursor-pointer"
+              >
+                Annulla
+              </button>
+            </div>
+          </div>
+        </form>
       )}
 
       {creating && (
@@ -392,7 +557,7 @@ export function SetlistsView({
                   key={sl.id}
                   type="button"
                   onClick={() => {
-                    setSelectedId(sl.id);
+                    onActiveSetlistIdChange(sl.id);
                     setShareUrl(null);
                   }}
                   className={`w-full min-h-[60px] px-4 py-3 text-left transition-colors cursor-pointer ${
@@ -467,12 +632,11 @@ export function SetlistsView({
                 {activeSetlist.items.length > 0 && (
                   <button
                     type="button"
-                    disabled={shareLoading}
-                    onClick={() => handleShareLink(activeSetlist)}
-                    className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    onClick={() => void handleShareSetlist(activeSetlist, true)}
+                    className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Link2 className="w-3.5 h-3.5" />
-                    {shareLoading ? 'Creazione link...' : 'Condividi link'}
+                    <Share2 className="w-3.5 h-3.5" />
+                    Condividi scaletta
                   </button>
                 )}
 
@@ -527,7 +691,7 @@ export function SetlistsView({
               {shareUrl && (
                 <div className="rounded-2xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 p-4 space-y-2">
                   <p className="text-xs font-medium text-teal-900 dark:text-teal-200">
-                    Link pubblico di condivisione (senza dati personali, consultabile senza accesso):
+                    Link autonomo della scaletta (riconosciuto direttamente dall’app anche offline, senza accesso):
                   </p>
                   <div className="flex items-center gap-2">
                     <input
@@ -539,8 +703,9 @@ export function SetlistsView({
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard?.writeText(shareUrl);
-                        showToast('Link copiato.');
+                        void copyTextToClipboard(shareUrl).then((ok) => {
+                          showToast(ok ? 'Link copiato negli appunti.' : 'Seleziona e copia il link.');
+                        });
                       }}
                       className="min-h-[40px] px-3.5 rounded-xl bg-teal-800 text-white text-xs font-medium shrink-0 cursor-pointer"
                     >

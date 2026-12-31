@@ -3,12 +3,27 @@ import {
   loadCachedOverrides,
   saveCachedOverrides,
 } from './storage';
-import type {SongOverride} from './types';
+import type {RepertoireMeta, SongOverride} from './types';
 
 const DB_NAME = 'il_popolo_canta_cache_v1';
 const DB_VERSION = 1;
 const STORE_NAME = 'repertoire';
 const OVERRIDES_KEY = 'cloud_overrides';
+const SYNC_STATE_KEY = 'cloud_sync_state';
+const META_KEY = 'repertoire_meta';
+
+export interface CloudSyncState {
+  hasFullBaseline: boolean;
+  lastDocUpdatedAtSeconds: number | null;
+  lastDocUpdatedAtNanoseconds: number | null;
+  lastSuccessfulSyncAtMs: number | null;
+}
+
+export interface IndexedDbSyncSnapshot {
+  overrides: Record<string, SongOverride>;
+  syncState: CloudSyncState | null;
+  meta: RepertoireMeta | null;
+}
 
 function openCacheDb(): Promise<IDBDatabase | null> {
   if (typeof window === 'undefined' || typeof window.indexedDB === 'undefined') {
@@ -32,19 +47,15 @@ function openCacheDb(): Promise<IDBDatabase | null> {
   });
 }
 
-function readFromDb(db: IDBDatabase): Promise<Record<string, SongOverride> | null> {
+function readKeyFromDb<T>(db: IDBDatabase, key: string): Promise<T | null> {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
-      const req = store.get(OVERRIDES_KEY);
+      const req = store.get(key);
       req.onsuccess = () => {
         const value = req.result;
-        if (value && typeof value === 'object' && !Array.isArray(value)) {
-          resolve(value as Record<string, SongOverride>);
-        } else {
-          resolve(null);
-        }
+        resolve(value !== undefined && value !== null ? (value as T) : null);
       };
       req.onerror = () => resolve(null);
     } catch {
@@ -53,12 +64,18 @@ function readFromDb(db: IDBDatabase): Promise<Record<string, SongOverride> | nul
   });
 }
 
-function writeToDb(db: IDBDatabase, overrides: Record<string, SongOverride>): Promise<boolean> {
+function writeEntriesToDb(
+  db: IDBDatabase,
+  entries: Array<[string, unknown]>,
+): Promise<boolean> {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      store.put(overrides, OVERRIDES_KEY);
+      for (const [key, value] of entries) {
+        if (value === undefined) continue;
+        store.put(value, key);
+      }
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
       tx.onabort = () => resolve(false);
@@ -68,45 +85,77 @@ function writeToDb(db: IDBDatabase, overrides: Record<string, SongOverride>): Pr
   });
 }
 
+function isValidOverridesMap(value: unknown): value is Record<string, SongOverride> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function isValidSyncState(value: unknown): value is CloudSyncState {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Partial<CloudSyncState>;
+  return typeof candidate.hasFullBaseline === 'boolean';
+}
+
+function isValidMeta(value: unknown): value is RepertoireMeta {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Partial<RepertoireMeta>;
+  return typeof candidate.version === 'number' && typeof candidate.versionLabel === 'string';
+}
+
 /**
- * Loads cached cloud song overrides from IndexedDB (high capacity, no 5 MB localStorage cap).
- * Automatically migrates any legacy localStorage overrides on first run and frees localStorage.
+ * Loads overrides, incremental sync cursor metadata, and cached repertoire meta from IndexedDB.
+ * Automatically migrates any legacy localStorage overrides on first run.
  */
-export async function loadOverridesFromIndexedDb(): Promise<Record<string, SongOverride>> {
+export async function loadSyncCacheFromIndexedDb(): Promise<IndexedDbSyncSnapshot> {
   const db = await openCacheDb();
   if (!db) {
-    return loadCachedOverrides();
+    return {
+      overrides: loadCachedOverrides(),
+      syncState: null,
+      meta: null,
+    };
   }
 
   try {
-    const stored = await readFromDb(db);
-    if (stored && Object.keys(stored).length > 0) {
+    const [rawOverrides, rawSyncState, rawMeta] = await Promise.all([
+      readKeyFromDb<unknown>(db, OVERRIDES_KEY),
+      readKeyFromDb<unknown>(db, SYNC_STATE_KEY),
+      readKeyFromDb<unknown>(db, META_KEY),
+    ]);
+
+    const syncState = isValidSyncState(rawSyncState) ? rawSyncState : null;
+    const meta = isValidMeta(rawMeta) ? rawMeta : null;
+
+    if (isValidOverridesMap(rawOverrides) && Object.keys(rawOverrides).length > 0) {
       clearLegacyCachedOverrides();
-      return stored;
+      return {overrides: rawOverrides, syncState, meta};
     }
 
-    // One-time migration from legacy localStorage cache
     const legacy = loadCachedOverrides();
     if (Object.keys(legacy).length > 0) {
-      const migrated = await writeToDb(db, legacy);
+      const migrated = await writeEntriesToDb(db, [[OVERRIDES_KEY, legacy]]);
       if (migrated) {
         clearLegacyCachedOverrides();
       }
-      return legacy;
+      return {overrides: legacy, syncState, meta};
     }
 
-    return stored || {};
+    return {
+      overrides: isValidOverridesMap(rawOverrides) ? rawOverrides : {},
+      syncState,
+      meta,
+    };
   } finally {
     db.close();
   }
 }
 
 /**
- * Persists the complete cloud song overrides map into IndexedDB.
- * Falls back to localStorage only if IndexedDB is unavailable in the browser context.
+ * Persists overrides together with incremental sync state (and optional repertoire meta) in IndexedDB.
  */
-export async function saveOverridesToIndexedDb(
+export async function saveSyncCacheToIndexedDb(
   overrides: Record<string, SongOverride>,
+  syncState: CloudSyncState | null,
+  meta?: RepertoireMeta | null,
 ): Promise<boolean> {
   const db = await openCacheDb();
   if (!db) {
@@ -115,7 +164,14 @@ export async function saveOverridesToIndexedDb(
   }
 
   try {
-    const saved = await writeToDb(db, overrides);
+    const entries: Array<[string, unknown]> = [[OVERRIDES_KEY, overrides]];
+    if (syncState) {
+      entries.push([SYNC_STATE_KEY, syncState]);
+    }
+    if (meta) {
+      entries.push([META_KEY, meta]);
+    }
+    const saved = await writeEntriesToDb(db, entries);
     if (saved) {
       clearLegacyCachedOverrides();
     } else {
@@ -125,4 +181,31 @@ export async function saveOverridesToIndexedDb(
   } finally {
     db.close();
   }
+}
+
+export async function saveRepertoireMetaToIndexedDb(meta: RepertoireMeta): Promise<boolean> {
+  const db = await openCacheDb();
+  if (!db) return false;
+  try {
+    return await writeEntriesToDb(db, [[META_KEY, meta]]);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Loads cached cloud song overrides from IndexedDB (high capacity, no 5 MB localStorage cap).
+ */
+export async function loadOverridesFromIndexedDb(): Promise<Record<string, SongOverride>> {
+  const snapshot = await loadSyncCacheFromIndexedDb();
+  return snapshot.overrides;
+}
+
+/**
+ * Persists the complete cloud song overrides map into IndexedDB without altering sync cursor metadata.
+ */
+export async function saveOverridesToIndexedDb(
+  overrides: Record<string, SongOverride>,
+): Promise<boolean> {
+  return saveSyncCacheToIndexedDb(overrides, null);
 }
