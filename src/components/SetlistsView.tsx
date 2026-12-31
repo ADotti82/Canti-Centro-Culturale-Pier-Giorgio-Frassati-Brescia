@@ -20,7 +20,6 @@ import {formatSemitoneOffset} from '../lib/chords';
 import {fetchSharedSetlist} from '../lib/cloudService';
 import {
   buildSetlistShareUrl,
-  copyTextToClipboard,
   parseSharedSetlistFromUrlOrText,
   sharePageLink,
 } from '../lib/share';
@@ -65,7 +64,6 @@ export function SetlistsView({
   const [openingLinkBusy, setOpeningLinkBusy] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
-  const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -108,7 +106,6 @@ export function SetlistsView({
     onActiveSetlistIdChange(created.id);
     setNewTitle('');
     setCreating(false);
-    setShareUrl(null);
   };
 
   const updateActive = (updater: (sl: Setlist) => Setlist) => {
@@ -139,7 +136,6 @@ export function SetlistsView({
       onActiveSetlistIdChange(next[0]?.id || null);
     }
     setConfirmDeleteId(null);
-    setShareUrl(null);
     showToast('Scaletta eliminata.');
   };
 
@@ -209,16 +205,12 @@ export function SetlistsView({
 
   const handleShareSetlist = async (
     target: {title: string; notes: string; items: Setlist['items']},
-    showInlineUrl: boolean,
   ) => {
     if (!target.items.length) {
       showToast('Aggiungi almeno un canto alla scaletta prima di condividerla.');
       return;
     }
     const link = buildSetlistShareUrl(target);
-    if (showInlineUrl) {
-      setShareUrl(link);
-    }
     const countLabel = target.items.length === 1 ? '1 canto' : `${target.items.length} canti`;
     const outcome = await sharePageLink({
       title: `${target.title} — Scaletta | Il popolo canta`,
@@ -229,8 +221,6 @@ export function SetlistsView({
       showToast('Link scaletta copiato negli appunti.');
     } else if (outcome === 'shared') {
       showToast('Scaletta condivisa.');
-    } else if (outcome === 'failed') {
-      showToast('Link pronto qui sotto: copialo per condividerlo.');
     }
   };
 
@@ -329,7 +319,7 @@ export function SetlistsView({
               </button>
               <button
                 type="button"
-                onClick={() => void handleShareSetlist(sharedSetlist, false)}
+                onClick={() => void handleShareSetlist(sharedSetlist)}
                 className="min-h-[42px] px-3.5 rounded-xl border border-teal-700/30 bg-white dark:bg-[#131e21] text-teal-900 dark:text-teal-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Share2 className="w-3.5 h-3.5" />
@@ -558,7 +548,6 @@ export function SetlistsView({
                   type="button"
                   onClick={() => {
                     onActiveSetlistIdChange(sl.id);
-                    setShareUrl(null);
                   }}
                   className={`w-full min-h-[60px] px-4 py-3 text-left transition-colors cursor-pointer ${
                     active
@@ -632,7 +621,7 @@ export function SetlistsView({
                 {activeSetlist.items.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => void handleShareSetlist(activeSetlist, true)}
+                    onClick={() => void handleShareSetlist(activeSetlist)}
                     className="min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Share2 className="w-3.5 h-3.5" />
@@ -686,34 +675,6 @@ export function SetlistsView({
                   </button>
                 )}
               </div>
-
-              {/* Generated Shareable Link Box */}
-              {shareUrl && (
-                <div className="rounded-2xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 p-4 space-y-2">
-                  <p className="text-xs font-medium text-teal-900 dark:text-teal-200">
-                    Link autonomo della scaletta (riconosciuto direttamente dall’app anche offline, senza accesso):
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      readOnly
-                      value={shareUrl}
-                      className="flex-1 min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#0d1517] border border-teal-200 dark:border-teal-800 text-xs font-chords text-stone-800 dark:text-stone-200"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void copyTextToClipboard(shareUrl).then((ok) => {
-                          showToast(ok ? 'Link copiato negli appunti.' : 'Seleziona e copia il link.');
-                        });
-                      }}
-                      className="min-h-[40px] px-3.5 rounded-xl bg-teal-800 text-white text-xs font-medium shrink-0 cursor-pointer"
-                    >
-                      Copia
-                    </button>
-                  </div>
-                </div>
-              )}
 
               {/* Setlist Items */}
               {activeSetlist.items.length === 0 ? (

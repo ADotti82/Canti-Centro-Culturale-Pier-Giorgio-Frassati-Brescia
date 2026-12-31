@@ -358,7 +358,54 @@ export function getTabShareMeta(tab: AppTab): {title: string; text: string} {
   }
 }
 
-export type ShareLinkOutcome = 'shared' | 'copied' | 'cancelled' | 'failed';
+export interface SharePayload {
+  title: string;
+  text: string;
+  url: string;
+}
+
+export type ShareLinkOutcome =
+  | 'shared'
+  | 'fallback_opened'
+  | 'copied'
+  | 'cancelled'
+  | 'failed';
+
+type ShareFallbackHandler = (payload: SharePayload) => void;
+
+let registeredFallbackHandler: ShareFallbackHandler | null = null;
+
+export function registerShareFallbackHandler(
+  handler: ShareFallbackHandler | null,
+): () => void {
+  registeredFallbackHandler = handler;
+  return () => {
+    if (registeredFallbackHandler === handler) {
+      registeredFallbackHandler = null;
+    }
+  };
+}
+
+export function buildShareChannels(payload: SharePayload): {
+  whatsapp: string;
+  telegram: string;
+  email: string;
+  sms: string;
+} {
+  const combinedMessage = payload.text
+    ? `${payload.text}\n${payload.url}`
+    : payload.url;
+  const smsMessage = payload.text ? `${payload.text} ${payload.url}` : payload.url;
+
+  return {
+    whatsapp: `https://wa.me/?text=${encodeURIComponent(combinedMessage)}`,
+    telegram: `https://t.me/share/url?url=${encodeURIComponent(payload.url)}&text=${encodeURIComponent(payload.text || payload.title)}`,
+    email: `mailto:?subject=${encodeURIComponent(payload.title)}&body=${encodeURIComponent(
+      payload.text ? `${payload.text}\n\n${payload.url}` : payload.url,
+    )}`,
+    sms: `sms:?&body=${encodeURIComponent(smsMessage)}`,
+  };
+}
 
 export async function copyTextToClipboard(value: string): Promise<boolean> {
   try {
@@ -385,29 +432,83 @@ export async function copyTextToClipboard(value: string): Promise<boolean> {
   }
 }
 
+function isAbortError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return true;
+  }
+  if (typeof err === 'object' && err !== null && 'name' in err) {
+    return String((err as {name?: unknown}).name) === 'AbortError';
+  }
+  return false;
+}
+
 /**
- * Shares a page/song URL outside the app using the classic native OS share sheet
- * (`navigator.share`) when available, falling back cleanly to copying the link.
+ * Attempts to open the native OS share sheet immediately on the current user gesture.
+ * Checks `navigator.canShare` synchronously when available and falls back across compatible
+ * Web Share payload shapes (title+text+url -> title+url -> text+url) for iOS/Android PWA quirks.
  */
-export async function sharePageLink(payload: {
-  title: string;
-  text: string;
-  url: string;
-}): Promise<ShareLinkOutcome> {
-  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+export async function tryNativeShareOnly(
+  payload: SharePayload,
+): Promise<'shared' | 'cancelled' | 'unavailable'> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return 'unavailable';
+  }
+
+  const combinedText = payload.text ? `${payload.text}\n${payload.url}` : payload.url;
+  const candidates: ShareData[] = [
+    {title: payload.title, text: payload.text, url: payload.url},
+    {title: payload.title, url: payload.url},
+    {text: combinedText},
+    {url: payload.url},
+  ];
+
+  const hasCanShare = typeof navigator.canShare === 'function';
+  const ordered = hasCanShare
+    ? candidates.filter((c) => {
+        try {
+          return navigator.canShare!(c);
+        } catch {
+          return false;
+        }
+      })
+    : candidates;
+
+  const toTry = ordered.length > 0 ? ordered : candidates;
+
+  for (const data of toTry) {
     try {
-      await navigator.share({
-        title: payload.title,
-        text: payload.text,
-        url: payload.url,
-      });
+      await navigator.share(data);
       return 'shared';
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if (isAbortError(err)) {
         return 'cancelled';
       }
-      // Fall through to clipboard fallback when native share is blocked (e.g. iframe / desktop policy)
+      // If browser explicitly denies permission (e.g. iframe policy), stop retrying native share
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        return 'unavailable';
+      }
+      // Otherwise try the next more compatible payload shape
     }
+  }
+
+  return 'unavailable';
+}
+
+/**
+ * Shares a page/song/setlist URL outside the app:
+ * 1. Invokes the native OS share sheet first (with iOS/Android PWA payload compatibility).
+ * 2. Respects user cancellation without opening any extra dialog.
+ * 3. If native share is unsupported or blocked, opens the in-app Quick Share Sheet
+ *    (WhatsApp, Telegram, Email, SMS, Copy link), falling back to clipboard if unmounted.
+ */
+export async function sharePageLink(payload: SharePayload): Promise<ShareLinkOutcome> {
+  const nativeOutcome = await tryNativeShareOnly(payload);
+  if (nativeOutcome === 'shared') return 'shared';
+  if (nativeOutcome === 'cancelled') return 'cancelled';
+
+  if (registeredFallbackHandler) {
+    registeredFallbackHandler(payload);
+    return 'fallback_opened';
   }
 
   const copied = await copyTextToClipboard(payload.url);

@@ -23,6 +23,7 @@ import {PWAInstallButton} from './components/PWAInstallButton';
 import {RepertoireView} from './components/RepertoireView';
 import {SetlistsView} from './components/SetlistsView';
 import {SettingsView} from './components/SettingsView';
+import {ShareSheetModal} from './components/ShareSheetModal';
 import {SongReaderView} from './components/SongReaderView';
 import {TunerView} from './components/TunerView';
 import {auth} from './firebase';
@@ -49,7 +50,9 @@ import {
   parseSetlistLinkFromSearch,
   parseSongLinkFromSearch,
   parseTabFromSearch,
+  registerShareFallbackHandler,
   sharePageLink,
+  type SharePayload,
 } from './lib/share';
 import {BASE_REPERTOIRE, buildMergedRepertoire} from './lib/songData';
 import {
@@ -149,6 +152,10 @@ export default function App() {
     items: SetlistItem[];
     initialIndex: number;
   } | null>(null);
+
+  // Universal Quick Share Sheet fallback (opens if native OS share is unavailable or blocked)
+  const [shareSheetPayload, setShareSheetPayload] = useState<SharePayload | null>(null);
+  useEffect(() => registerShareFallbackHandler(setShareSheetPayload), []);
 
   // Merged 253+ songs repertoire
   const songs = useMemo(
@@ -904,6 +911,14 @@ export default function App() {
           settings={settings}
           initialIndex={celebrationState.initialIndex}
           onClose={() => setCelebrationState(null)}
+        />
+      )}
+
+      {/* Quick Share Sheet Modal (fallback when native OS share is unavailable or blocked) */}
+      {shareSheetPayload && (
+        <ShareSheetModal
+          payload={shareSheetPayload}
+          onClose={() => setShareSheetPayload(null)}
         />
       )}
     </div>
